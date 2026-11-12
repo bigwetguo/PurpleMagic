@@ -35,6 +35,8 @@ services:
     restart: unless-stopped
   gm:
     <<: *app
+    environment:
+      DNFBRIDGE_GM_MAIL_OPTIONS: ${DNFBRIDGE_GM_MAIL_OPTIONS:-off}
     volumes:
       - ${PM_DATA}/service.json:/data/service.json:ro
       - ${PM_DATA}/tls-player/ca.pem:/data/tls-player/ca.pem:ro

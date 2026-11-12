@@ -1,6 +1,7 @@
 package gmtool
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
 	"context"
@@ -13,6 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 
 	dnfpvf "github.com/Cec1c/DNF90GM/internal/modules/dnf/pvf"
 )
@@ -179,50 +182,123 @@ func BuildItemDetails(ctx context.Context, source dnfpvf.Source, summaryPath str
 	if _, err = f.Write(make([]byte, detailHeaderSize)); err != nil {
 		return report, err
 	}
-	records := make([]byte, 0, len(ix.entries)*detailRecordSize)
+	// Encode in parallel, write in order: the record table must stay sorted by
+	// item id, but projectItem/json/zlib are pure CPU work and thread safe
+	// (Archive uses sync.Map, pvfCache is mutex guarded, ReadText is read only).
+	entries := ix.snapshot()
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 32 {
+		workers = 32
+	}
+	type detailResult struct {
+		raw    []byte
+		failed bool
+		err    error
+		id     uint32
+	}
+	encoded := make([]detailResult, len(entries))
+	jobCh := make(chan int, workers*2)
+	var wg sync.WaitGroup
+	var firstErr error
+	var errOnce sync.Once
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var buf bytes.Buffer
+			encoder, _ := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+			for i := range jobCh {
+				if ctx.Err() != nil {
+					continue
+				}
+				entry := entries[i]
+				value, e := s.projectItem(ctx, source, entry)
+				if e != nil {
+					encoded[i] = detailResult{failed: true, id: entry.ID}
+					log("item detail omitted", "itemId", entry.ID, "error", e)
+					continue
+				}
+				raw, e := json.Marshal(value)
+				if e != nil {
+					errOnce.Do(func() { firstErr = fmt.Errorf("item %d detail: %w", entry.ID, e) })
+					continue
+				}
+				if len(raw) > maxItemDetailBytes {
+					errOnce.Do(func() { firstErr = fmt.Errorf("item %d detail exceeds format limits", entry.ID) })
+					continue
+				}
+				buf.Reset()
+				encoder.Reset(&buf)
+				if _, e = encoder.Write(raw); e != nil {
+					errOnce.Do(func() { firstErr = fmt.Errorf("item %d compress: %w", entry.ID, e) })
+					continue
+				}
+				if e = encoder.Close(); e != nil {
+					errOnce.Do(func() { firstErr = fmt.Errorf("item %d compress: %w", entry.ID, e) })
+					continue
+				}
+				out := buf.Bytes()
+				if len(out) > maxItemDetailBytes {
+					errOnce.Do(func() { firstErr = fmt.Errorf("item %d compressed detail exceeds format limits", entry.ID) })
+					continue
+				}
+				cp := make([]byte, len(out))
+				copy(cp, out)
+				encoded[i] = detailResult{raw: cp, id: entry.ID}
+			}
+		}()
+	}
+	go func() {
+		for i := range entries {
+			jobCh <- i
+		}
+		close(jobCh)
+	}()
+	wg.Wait()
+	if firstErr != nil {
+		return report, firstErr
+	}
+	if err = ctx.Err(); err != nil {
+		return report, err
+	}
+
+	records := make([]byte, 0, len(entries)*detailRecordSize)
 	offset := uint64(detailHeaderSize)
 	dataHash := sha256.New()
-	var compressed bytes.Buffer
-	encoder, _ := zlib.NewWriterLevel(&compressed, zlib.BestSpeed)
-	for _, entry := range ix.snapshot() {
+	writeBuf := bufio.NewWriterSize(f, 1<<20)
+	for i, entry := range entries {
 		if err = ctx.Err(); err != nil {
 			return report, err
 		}
-		value, e := s.projectItem(ctx, source, entry)
-		if e != nil {
+		res := encoded[i]
+		if res.failed {
 			report.Failed++
-			log("item detail omitted", "itemId", entry.ID, "error", e)
 			continue
 		}
-		raw, e := json.Marshal(value)
-		if e != nil || len(raw) > maxItemDetailBytes {
-			return report, fmt.Errorf("item %d detail exceeds format limits", entry.ID)
+		if res.raw == nil {
+			continue
 		}
-		compressed.Reset()
-		encoder.Reset(&compressed)
-		if _, err = encoder.Write(raw); err != nil {
-			return report, err
-		}
-		if err = encoder.Close(); err != nil {
-			return report, err
-		}
-		raw = compressed.Bytes()
-		if len(raw) > maxItemDetailBytes {
-			return report, fmt.Errorf("item %d compressed detail exceeds format limits", entry.ID)
-		}
+		raw := res.raw
 		var record [detailRecordSize]byte
 		binary.LittleEndian.PutUint32(record[:4], entry.ID)
 		binary.LittleEndian.PutUint32(record[4:8], uint32(len(raw)))
 		binary.LittleEndian.PutUint64(record[8:16], offset)
 		hash := sha256.Sum256(raw)
 		copy(record[16:], hash[:])
-		if _, err = f.Write(raw); err != nil {
+		if _, err = writeBuf.Write(raw); err != nil {
 			return report, err
 		}
 		dataHash.Write(raw)
 		offset += uint64(len(raw))
 		records = append(records, record[:]...)
 		report.Items++
+	}
+	encoded = nil
+	if err = writeBuf.Flush(); err != nil {
+		return report, err
 	}
 	if report.Items == 0 {
 		return report, errors.New("no readable item details")

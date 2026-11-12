@@ -10,7 +10,7 @@ export function appendAttachments(current: Attachment[], selected: CatalogItem[]
     const previous = result.get(item.id);
     const nextCount = (previous?.count || 0) + count;
     if (nextCount > 99999) throw new Error(`${item.name} 的附件总数量不能超过 99999`);
-    result.set(item.id, { ...item, count: nextCount, enhance: previous?.enhance || 0 });
+    result.set(item.id, { ...item, count: nextCount, enhance: previous?.enhance || 0, amplify: previous?.amplify || 0, amplifyLevel: previous?.amplifyLevel || 0, forge: previous?.forge || 0 });
   }
   return [...result.values()];
 }

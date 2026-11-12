@@ -1524,6 +1524,11 @@ func (o *Owner) Upgrade(ctx context.Context, cmd Command) (UpgradeResult, error)
 	if successWeight <= 0 {
 		successWeight = currentUpgradeSuccessBase // backward compat: guaranteed success
 	}
+	// Friendly mode forces a flat 50% success rate regardless of the PVF weight
+	// the client reports. See upgrade_friendly.go.
+	if upgradeFriendlyActive() {
+		successWeight = upgradeFriendlySuccessWeight()
+	}
 	// 十万分比**乘算**加成（厂商 `CalculateFinalSuccessWeight` 的 multiplier 分支）：
 	// 便携消耗品 `[action type]` 第 3 参数（真档只出现在「成功之兆强化器/增幅器」
 	// = 30000 ⇒ ×1.3）。结果封顶 100000 = 必定成功，因此不会与失败惩罚档错位。
@@ -1553,8 +1558,18 @@ func (o *Owner) Upgrade(ctx context.Context, cmd Command) (UpgradeResult, error)
 		items[targetKey] = target
 	} else {
 		newLevel = oldLevel
-		switch cmd.UpgradePenaltyType {
-		case 3: // destroy
+		// Friendly mode: any failed roll resets the upgrade level to 0 and never
+		// destroys the equipment, whatever penalty the PVF table asked for
+		// (0 = no change, 1 = downgrade, 3 = destroy). See upgrade_friendly.go.
+		if upgradeFriendlyActive() {
+			resultCode = upgradeResultCodeDowngrade
+			newLevel = 0
+			target = cloneStack(target)
+			setUpgradeLevel(&target, newLevel)
+			items[targetKey] = target
+		} else {
+			switch cmd.UpgradePenaltyType {
+			case 3: // destroy
 			// 装备保护券先判：厂商参考实现在"惩罚=摧毁"这一档先扫自己的背包找本模式的
 			// 保护券（InventoryItemUpgradeService.cs:179-193），找到就消耗一张、装备改为
 			// 回落到券的 FailureRetainLevel，resultCode 从 3 变 2（= max(1, effectivePenaltyType)）；
@@ -1617,7 +1632,8 @@ func (o *Owner) Upgrade(ctx context.Context, cmd Command) (UpgradeResult, error)
 			setUpgradeLevel(&target, newLevel)
 			items[targetKey] = target
 		default: // 0: fail, no change
-			resultCode = upgradeResultCodeFailNoChange
+				resultCode = upgradeResultCodeFailNoChange
+			}
 		}
 	}
 
@@ -3723,3 +3739,4 @@ func (o *Owner) UpgradeTicket(ctx context.Context, cmd Command, resolver aligned
 	result.Changed = true
 	return result, nil
 }
+

@@ -122,6 +122,10 @@ export function itemDTO(v: DTO, c: Character, tab: InventoryTab): Item {
       /avatar/i.test(v.tag || "") || v.container === "avatars"
         ? NaN
         : safeNumber(a.amplifyType),
+    amplifyLevel:
+      /avatar/i.test(v.tag || "") || v.container === "avatars" || !safeNumber(a.amplifyType)
+        ? NaN
+        : safeNumber(a.reinforce),
     forge:
       /avatar/i.test(v.tag || "") || v.container === "avatars"
         ? NaN
@@ -766,7 +770,7 @@ export class ConsoleAPI {
                 id: a.itemId,
                 name: a.name || a.itemId,
                 count: safeNumber(a.count),
-                enhance: 0,
+                enhance: 0, amplify: 0, amplifyLevel: 0,
               })),
             }
           : m,

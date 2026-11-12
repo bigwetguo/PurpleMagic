@@ -24,7 +24,7 @@ test('opened item reuses its options and commits into its row without reloading 
  const item=itemDTO(v,c,'bag');item.remote.options={item:v,canDelete:true,ownerScope:'character',quantity:{min:'1',max:'999'}};
  const unchanged=itemDTO({...v,slot:202},c,'bag');a.state.items=[item,unchanged];
  const calls=[];a.http.fetcher=async(path,init)=>{calls.push(path);assert.equal(init.method,'POST');return response(path.endsWith('/preview')?{planToken:'plan',receipt:{}}:{kind:'inventory-operation',ownerScope:'character',characterId:'10',accountId:'a',changes:[{container:'materials',slot:201,after:{...v,count:'4',name:'物品'},revision:'new'}]})};
- await a.prepare({kind:'item',key:item.key,version:item.version,patch:{count:4,bound:item.bound,enhance:item.enhance,amplify:item.amplify,forge:item.forge}},selection);
+ await a.prepare({kind:'item',key:item.key,version:item.version,patch:{count:4,bound:item.bound,enhance:item.enhance,amplify:item.amplify,amplifyLevel:item.amplifyLevel,forge:item.forge}},selection);
  await a.confirm();assert.equal(calls.length,2);assert.equal(a.state.items[0].count,4);assert.equal(a.state.items[1],unchanged);assert.equal(a.state.items[0].remote.revision,'new');
 });
 

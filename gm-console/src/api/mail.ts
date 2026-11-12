@@ -39,7 +39,8 @@ export async function prepareMail(api: ConsoleAPI, command: Extract<Command, {ki
   const prepared = await mapMailBatch(attachments, async (a, i) => {
     const reward: DTO = { title: command.title, body: command.body, gold: i === 0 ? command.gold : 0, recipients: targets };
     if (a) Object.assign(reward, { itemId: a.id, count: a.count, pvfChecksum: options.pvfChecksum,
-      options: { reinforce: a.enhance, amplifyType: 0, forgingLevel: 0, expireDays: 0, equipmentQuality: "default" } });
+      options: { reinforce: a.amplify > 0 ? (a.amplifyLevel || 0) : a.enhance, amplifyType: a.amplify > 0 ? a.amplify : 0,
+        forgingLevel: a.forge || 0, expireDays: 0, equipmentQuality: "default" } });
     const job = await api.http.post("/api/v1/mail/preview", reward, `${p.id}-preview-${i}`);
     const { data } = await api.http.get(`/api/v1/tasks/${job.id}/confirmation`);
     const names = (data.recipients || []).map((v: DTO) => ({ id: v.characterId, name: v.name, accountId: v.accountId }));

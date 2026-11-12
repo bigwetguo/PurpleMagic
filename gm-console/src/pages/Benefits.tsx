@@ -55,7 +55,7 @@ export function BenefitsPage({ state, request }: PageProps) {
                   grantScope,
                   item: rewardKind === "item" ? {
                     id: itemId.trim(), name: selectedItem?.id === itemId.trim() ? selectedItem.name : itemId.trim(),
-                    count: itemCount, enhance: 0,
+                    count: itemCount, enhance: 0, amplify: 0, amplifyLevel: 0, forge: 0,
                   } : undefined,
                   enabled,
                   scope: future ? "future" : "existing",

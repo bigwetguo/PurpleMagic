@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Cec1c/DNF90GM/internal/app/gmadmin"
@@ -20,6 +21,8 @@ func main() {
 	buildPVF := flag.Bool("build-pvf-index", false, "build a new disk PVF index offline and exit; no database or listener")
 	buildDetails := flag.Bool("build-item-details", false, "compile or reuse the PVF item detail index offline and exit")
 	buildQuests := flag.Bool("build-quest-index", false, "compile or reuse the PVF quest index offline and exit")
+	previousDetails := flag.String("previous-details", "", "previous item-detail index to reuse records from (incremental rebuild)")
+	changedList := flag.String("changed-list", "", "file listing archive paths changed since the previous PVF (one per line)")
 	flag.Parse()
 	operations := 0
 	for _, enabled := range []bool{*check, *buildPVF, *initSchema, *buildDetails, *buildQuests} {
@@ -66,7 +69,26 @@ func main() {
 			slog.Info("quest index ready", "path", report.Path, "quests", report.Quests, "reused", report.Reused)
 			return
 		}
-		report, e := gmtool.BuildItemDetails(ctx, archive, cfg.ItemIndexPath, slog.Info)
+		var report gmtool.ItemDetailBuildReport
+		if *previousDetails != "" {
+			var changed []string
+			if *changedList != "" {
+				blob, readErr := os.ReadFile(*changedList)
+				if readErr != nil {
+					slog.Error("changed list unreadable", "error", readErr)
+					os.Exit(1)
+				}
+				for _, line := range strings.Split(string(blob), "\n") {
+					if line = strings.TrimSpace(line); line != "" {
+						changed = append(changed, line)
+					}
+				}
+			}
+			slog.Info("incremental item detail rebuild", "previous", *previousDetails, "changed", len(changed))
+			report, e = gmtool.BuildItemDetailsIncremental(ctx, archive, cfg.ItemIndexPath, *previousDetails, changed, slog.Info)
+		} else {
+			report, e = gmtool.BuildItemDetails(ctx, archive, cfg.ItemIndexPath, slog.Info)
+		}
 		archive.Close()
 		if e != nil {
 			slog.Error("item detail index failed", "error", e)

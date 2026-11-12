@@ -50,6 +50,8 @@ export type Item = {
   level: number;
   enhance: number;
   amplify: number;
+  /** 增幅等级 0-31；amplify>0 时生效 */
+  amplifyLevel: number;
   forge: number;
   bound: boolean;
   version: number;
@@ -78,7 +80,14 @@ export type Attachment = {
   id: string;
   name: string;
   count: number;
+  /** 强化等级 0-31 */
   enhance: number;
+  /** 增幅属性：0=强化（无红字），1=体力，2=精神，3=力量，4=智力 */
+  amplify: number;
+  /** 增幅等级 0-31；amplify>0 时生效，与 enhance 相互独立 */
+  amplifyLevel: number;
+  /** 锻造等级 0-8（仅武器） */
+  forge: number;
 };
 export type Mail = {
   id: string;
@@ -147,7 +156,7 @@ export type Command =
       kind: "item";
       key: string;
       version: number;
-      patch: Pick<Item, "count" | "enhance" | "amplify" | "forge" | "bound">;
+      patch: Pick<Item, "count" | "enhance" | "amplify" | "amplifyLevel" | "forge" | "bound">;
       expirationDays?: number;
     }
   | { kind: "delete-items"; keys: string[] }

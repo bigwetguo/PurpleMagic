@@ -156,6 +156,70 @@ export function MailPage({
                       }
                     />
                   </label>
+                  <label>
+                    增幅/强化
+                    <select
+                      aria-label={`${i.name} 增幅属性`}
+                      value={i.amplify}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setItems(items.map((x) => x.id === i.id
+                          ? { ...x, amplify: v }
+                          : x));
+                      }}
+                    >
+                      <option value={0}>强化</option>
+                      <option value={1}>增幅·体力</option>
+                      <option value={2}>增幅·精神</option>
+                      <option value={3}>增幅·力量</option>
+                      <option value={4}>增幅·智力</option>
+                    </select>
+                  </label>
+                  {i.amplify === 0 ? (
+                    <label>
+                      强化等级
+                      <input
+                        aria-label={`${i.name} 强化等级`}
+                        type="number"
+                        min={0}
+                        max={31}
+                        value={i.enhance}
+                        onChange={(e) => {
+                          const n = Math.max(0, Math.min(31, Number(e.target.value) || 0));
+                          setItems(items.map((x) => x.id === i.id ? { ...x, enhance: n } : x));
+                        }}
+                      />
+                    </label>
+                  ) : (
+                    <label>
+                      增幅等级
+                      <input
+                        aria-label={`${i.name} 增幅等级`}
+                        type="number"
+                        min={0}
+                        max={31}
+                        value={i.amplifyLevel}
+                        onChange={(e) => {
+                          const n = Math.max(0, Math.min(31, Number(e.target.value) || 0));
+                          setItems(items.map((x) => x.id === i.id ? { ...x, amplifyLevel: n } : x));
+                        }}
+                      />
+                    </label>
+                  )}
+                  <label>
+                    锻造等级
+                    <input
+                      aria-label={`${i.name} 锻造等级`}
+                      type="number"
+                      min={0}
+                      max={8}
+                      value={i.forge}
+                      onChange={(e) => {
+                        const n = Math.max(0, Math.min(8, Number(e.target.value) || 0));
+                        setItems(items.map((x) => x.id === i.id ? { ...x, forge: n } : x));
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     className="icon-button"

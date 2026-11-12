@@ -137,6 +137,11 @@ export async function prepareOperation(
           integer(d.amplify, 0, 4);
           options.amplifyType = d.amplify;
         }
+        if (changed(d.amplifyLevel, item.amplifyLevel)) {
+          if (!e?.canAmplify) throw new Error("此物品不支持增幅");
+          integer(d.amplifyLevel, 0, e.maxUpgradeLevel);
+          options.upgradeLevel = d.amplifyLevel;
+        }
         if (changed(d.forge, item.forge)) {
           if (!e?.canForge) throw new Error("此物品不支持锻造");
           integer(d.forge, 0, e.maxForgingLevel);
@@ -656,7 +661,7 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
         if (!change.after) return [];
         const after = change.after, a = after.attributes || {};
         return [{ ...item, id:after.itemId, name:after.name, count:Number(after.count), bound:after.bound,
-          enhance:a.reinforce ?? item.enhance, amplify:a.amplifyType ?? item.amplify, forge:a.forging ?? item.forge,
+          enhance:a.reinforce ?? item.enhance, amplify:a.amplifyType ?? item.amplify, amplifyLevel:a.amplifyType ? (a.reinforce ?? item.amplifyLevel) : item.amplifyLevel, forge:a.forging ?? item.forge,
           version:item.version + 1,
           remote: {...item.remote!, revision:change.revision, attributes:a, expiresAt:after.expiresAt, options:undefined} }];
       }) });

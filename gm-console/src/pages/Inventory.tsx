@@ -54,6 +54,7 @@ function ItemEditor({
     count: numberDraft(item.count),
     enhance: numberDraft(item.enhance),
     amplify: numberDraft(item.amplify),
+    amplifyLevel: numberDraft(item.amplifyLevel),
     forge: numberDraft(item.forge),
     bound: item.bound,
   });
@@ -67,7 +68,7 @@ function ItemEditor({
         ),
     );
   const numeric = (
-    key: "count" | "enhance" | "amplify" | "forge",
+    key: "count" | "enhance" | "amplify" | "amplifyLevel" | "forge",
     label: string,
     max: number,
   ) => (
@@ -124,7 +125,7 @@ function ItemEditor({
             kind: "item",
             key: item.key,
             version: item.version,
-            patch: { count: draftNumber(draft.count), enhance: draftNumber(draft.enhance), amplify: draftNumber(draft.amplify), forge: draftNumber(draft.forge), bound: draft.bound },
+            patch: { count: draftNumber(draft.count), enhance: draftNumber(draft.enhance), amplify: draftNumber(draft.amplify), amplifyLevel: draftNumber(draft.amplifyLevel), forge: draftNumber(draft.forge), bound: draft.bound },
             ...(expirationDays !== ""
               ? { expirationDays: Number(expirationDays) }
               : {}),
@@ -144,24 +145,27 @@ function ItemEditor({
             )}
             {equipmentFields && numeric("enhance", "强化等级", equipment?.maxUpgradeLevel ?? 31)}
             {equipmentFields && (live ? (
-              <Field label="增幅属性">
-                <select
-                  disabled={!equipment?.canAmplify}
-                  value={draft.amplify}
-                  onChange={(e) =>
-                    setDraft({ ...draft, amplify: e.target.value })
-                  }
-                >
-                  <option value="" disabled>
-                    —
-                  </option>
-                  {(equipment?.amplifyTypes || []).map((v: any) => (
-                    <option key={v.value} value={v.value}>
-                      {v.label}
+              <>
+                <Field label="增幅属性">
+                  <select
+                    disabled={!equipment?.canAmplify}
+                    value={draft.amplify}
+                    onChange={(e) =>
+                      setDraft({ ...draft, amplify: e.target.value })
+                    }
+                  >
+                    <option value="" disabled>
+                      —
                     </option>
-                  ))}
-                </select>
-              </Field>
+                    {(equipment?.amplifyTypes || []).map((v: any) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {numeric("amplifyLevel", "增幅等级", equipment?.maxUpgradeLevel ?? 31)}
+              </>
             ) : (
               numeric("amplify", "增幅等级", 31)
             ))}
@@ -256,6 +260,7 @@ function ItemEditor({
               onClick={() => {
                 setExpirationDays("");
                 setDraft({
+                  amplifyLevel: numberDraft(item.amplifyLevel),
                   count: numberDraft(item.count),
                   enhance: numberDraft(item.enhance),
                   amplify: numberDraft(item.amplify),
