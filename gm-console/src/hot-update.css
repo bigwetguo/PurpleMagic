@@ -1,0 +1,121 @@
+.hot-update-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hot-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-radius: 14px;
+}
+.hot-update-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hot-update-title strong {
+  display: block;
+  font-size: 15px;
+}
+.hot-update-title span {
+  display: block;
+  font-size: 12px;
+  opacity: 0.72;
+  margin-top: 2px;
+}
+.hot-update-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hot-update-toolbar .search {
+  width: 280px;
+}
+.hot-update-grid {
+  /* 单列纵向堆叠：横向多列时每张卡片都被压到 340px，里面的表格只能靠
+     横向滚动条看，运营反馈「横向滚动条很难用」。一屏一行，表格有完整宽度。 */
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+.hot-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+}
+.hot-update-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hot-update-card h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.hot-update-card p {
+  margin: 0;
+  font-size: 12px;
+}
+.hot-update-card .table-scroll {
+  max-height: 220px;
+}
+.hot-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+.hot-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+  flex: 1 1 90px;
+}
+.hot-form label.wide {
+  flex: 1 1 100%;
+}
+.hot-form input,
+.hot-form select,
+.hot-form textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--surface-input) 70%, transparent);
+  color: var(--text-1);
+  font-size: 12px;
+}
+.hot-form textarea {
+  font-family: var(--font-mono, monospace);
+  resize: vertical;
+}
+.hot-form button {
+  flex: 0 0 auto;
+}
+
+/* 深渊稀有度表：表格里的百分比输入框（表格内的 input 不继承 .hot-form 的样式） */
+.hot-cell-input {
+  width: 64px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--surface-input) 70%, transparent);
+  color: var(--text-1);
+  font-size: 12px;
+  text-align: right;
+}
+
+/* 卡片底部的操作按钮组（金币寄售托底收购卡在用）。
+   之前没有这个类，按钮会按 inline 默认流排、紧贴表单最后一行。 */
+.hot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}

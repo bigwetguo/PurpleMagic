@@ -12,6 +12,12 @@ import { HttpClient, ApiError, query, segment, safeNumber } from "./http";
 import { emptyState, type DTO, type Pending } from "./model";
 import { refreshOperation } from "./refresh";
 import { prepareOperation, executeOperation } from "./operations";
+import {
+  catalogFilterKey,
+  catalogFilterParams,
+  emptyCatalogFilters,
+  type CatalogFilters,
+} from "../item-picker";
 
 export const containers: Record<InventoryTab, string[]> = {
   bag: [
@@ -122,10 +128,6 @@ export function itemDTO(v: DTO, c: Character, tab: InventoryTab): Item {
       /avatar/i.test(v.tag || "") || v.container === "avatars"
         ? NaN
         : safeNumber(a.amplifyType),
-    amplifyLevel:
-      /avatar/i.test(v.tag || "") || v.container === "avatars" || !safeNumber(a.amplifyType)
-        ? NaN
-        : safeNumber(a.reinforce),
     forge:
       /avatar/i.test(v.tag || "") || v.container === "avatars"
         ? NaN
@@ -331,6 +333,34 @@ export class ConsoleAPI {
     if (removable.some(p => p.error && p.error === this.meta.error)) this.meta.error = "";
     this.persistPending();
   }
+  /**
+   * 拉取全部角色 ID，供邮件的「仅在线角色 / 全部角色」范围使用。
+   *
+   * 分页读 /api/v1/characters（每页 100），直到没有 nextCursor。
+   * 这里不改 state：收件人范围是邮件页的局部状态，污染全局角色列表会让
+   * 「手动选择」里的勾选莫名其妙变多。上限 200 页只是防御性熔断。
+   */
+  async collectCharacterIds(onlyOnline: boolean): Promise<string[]> {
+    const seen = new Set<string>();
+    let cursor = "";
+    for (let page = 0; page < 200; page++) {
+      const { data, page: meta } = await this.http.get<DTO[]>(
+        query("/api/v1/characters", {
+          q: "",
+          limit: 100,
+          cursor: cursor || undefined,
+          ...(onlyOnline ? { online: "online" } : {}),
+        }),
+      );
+      for (const row of data || []) {
+        const id = String((row as DTO).characterId ?? "").trim();
+        if (id) seen.add(id);
+      }
+      cursor = meta?.nextCursor || "";
+      if (!cursor) break;
+    }
+    return [...seen];
+  }
   private archivePending() {
     const p = this.meta.pending;
     if (p && (p.confirmed || p.steps.some(step => step.done))) {
@@ -352,22 +382,23 @@ export class ConsoleAPI {
       more &&
       old.mode === mode &&
       old.q === q &&
-      old.accountId === accountId &&
       (old.online || "all") === online
         ? old.next
         : "";
     this.meta.error = "";
     this.publish();
     {
-      const path = accountId
+      const r = await this.http.get<DTO[]>(
+        accountId
           ? `/api/v1/accounts/${segment(accountId)}/characters`
           : query(`/api/v1/${mode}`, {
               q,
               limit: 20,
               cursor,
               ...(mode === "characters" && online !== "all" ? { online } : {}),
-            });
-      const accept = (r: import("./http").Envelope<DTO[]>) => {
+            }),
+        signal,
+      );
       let chars: Character[] = [],
         acc: Account[] = [];
       if (mode === "characters") {
@@ -391,10 +422,12 @@ export class ConsoleAPI {
             accountDTO({ accountId: id, name: id }),
         );
       } else {
-        acc = (r.data || []).map((v) => ({
-          ...accountDTO(v, this.state.accounts.find(a => a.id === v.accountId)),
-          ...(v.currency ? { points: safeNumber(v.currency.balance), rawPoints: v.currency.balance } : {}),
-        }));
+        acc = (r.data || []).map((v) =>
+          accountDTO(
+            v,
+            this.state.accounts.find((a) => a.id === v.accountId),
+          ),
+        );
       }
       if (signal.aborted) return;
       const keepChars = this.state.characters.filter(
@@ -411,14 +444,12 @@ export class ConsoleAPI {
             this.state.characters.find((c) => c.id === this.current)
               ?.accountId ||
           this.selected.accounts.includes(a.id) ||
-          (more && old.accountIds.includes(a.id)) ||
           allChars.some((c) => c.accountId === a.id),
       );
       this.meta.directory = {
         mode,
         q,
         online,
-        accountId,
         next: r.page?.nextCursor || "",
         ids: more
           ? [...new Set([...old.ids, ...chars.map((c) => c.id)])]
@@ -431,17 +462,6 @@ export class ConsoleAPI {
         characters: allChars,
         accounts: merge(keepAcc, acc, (a) => a.id),
       });
-        return { acc, chars };
-      };
-      const cached = this.http.peek<DTO[]>(path);
-      if (cached) accept(cached);
-      else if (!more && (old.mode !== mode || old.q !== q || old.accountId !== accountId || (old.online || "all") !== online)) {
-        this.meta.directory = {mode, q, online, accountId, next:"", ids:[], accountIds:[]};
-        this.publish();
-      }
-      const r = await this.http.get<DTO[]>(path, signal);
-      if (signal.aborted) return;
-      const {acc} = accept(r)!;
       await this.partial([
         ...(mode === "characters"
           ? acc
@@ -463,23 +483,32 @@ export class ConsoleAPI {
           : []),
         // Counts come with the directory; only visible wallets need supplements.
         ...(mode === "accounts" && this.meta.features["currency.read"]
-          ? acc.filter(a => !r.data.some(v => v.accountId === a.id && v.currency)).map((a) => async () => {
-              const { data } = await this.http.get(
-                `/api/v1/accounts/${segment(a.id)}/currency`,
-                signal,
-              );
-              if (signal.aborted) return;
-              this.patch({
-                accounts: this.state.accounts.map((x) =>
-                  x.id === a.id
-                    ? {
-                        ...x,
-                        points: safeNumber(data.balance),
-                        rawPoints: data.balance,
-                      }
-                    : x,
-                ),
-              });
+          ? acc.map((a) => async () => {
+              // 账号注册了但从没进过游戏时，游戏服没有存档行，这个接口会 404。
+              // 那是正常数据现状，不该把整页变成红色错误条 —— 跳过即可，
+              // 列表里点券一格保持「—」，其余账号照常显示。
+              try {
+                const { data } = await this.http.get(
+                  `/api/v1/accounts/${segment(a.id)}/currency`,
+                  signal,
+                );
+                if (signal.aborted) return;
+                this.patch({
+                  accounts: this.state.accounts.map((x) =>
+                    x.id === a.id
+                      ? {
+                          ...x,
+                          points: safeNumber(data.balance),
+                          rawPoints: data.balance,
+                        }
+                      : x,
+                  ),
+                });
+              } catch (e) {
+                // 还没有游戏存档（404）：保持空值，不算故障。
+                // 其它故障（仓储抖动、超时）要冒出去，让列表保持、只重试这一个钱包。
+                if (!(e instanceof ApiError && e.status === 404)) throw e;
+              }
             })
           : []),
         ...(mode === "characters" ? [() => this.presence(signal)] : []),
@@ -627,7 +656,6 @@ export class ConsoleAPI {
     this.meta.error = "";
     this.publish();
     if (!this.meta.authenticated) return;
-    if (refresh) this.http.clearCache();
     if (refresh && section === "inventory")
       await this.inventory(this.meta.inventory.tab as InventoryTab);
     else if (refresh && section === "mail")
@@ -648,41 +676,59 @@ export class ConsoleAPI {
   }
   async inventory(tab: InventoryTab, more = false) {
     if (!this.current) return;
-    const id = this.current, c = this.state.characters.find(c => c.id === id);
+    const id = this.current,
+      c = this.state.characters.find((c) => c.id === id)!;
     if (!c) return;
     const signal = this.signal("inventory");
-    const same = this.meta.inventory.tab === tab && this.meta.inventory.owner === id;
+    const same = this.meta.inventory.tab === tab;
     const previous = more && same ? this.state.items : [];
     const cursors = more && same ? this.meta.inventory.next : {};
-    this.meta.inventory = { tab, owner: id, next: same ? this.meta.inventory.next : {},
-      pvf: same ? this.meta.inventory.pvf : "", loading: true };
-    if (!same) this.state.items = [];
+    this.meta.inventory = { tab, next: {}, pvf: "", loading: true };
+    if (!more) this.state.items = [];
     this.publish();
-    const chunks = new Map<string, Item[]>();
-    const next: Record<string, string> = {};
-    let pvf = "";
     try {
-      await this.partial(containers[tab].map(container => async () => {
-        if (more && !cursors[container]) return;
-        await this.http.observe(query(`/api/v1/characters/${segment(id)}/inventory`, {
-          container, limit: 100, cursor: cursors[container],
-        }), signal, ({data, page}) => {
+      let items: Item[] = [...previous],
+        next: Record<string, string> = {},
+        pvf = "";
+      await this.partial(
+        containers[tab].map((container) => async () => {
+          if (more && !cursors[container]) return;
+          const { data, page } = await this.http.get(
+            query(`/api/v1/characters/${segment(id)}/inventory`, {
+              container,
+              limit: 100,
+              cursor: cursors[container],
+            }),
+            signal,
+          );
           if (signal.aborted || id !== this.current) return;
-          if (pvf && pvf !== data.pvfChecksum) throw new Error("PVF 已更新，请刷新背包");
+          if (pvf && pvf !== data.pvfChecksum)
+            throw new Error("PVF 已更新，请刷新背包");
           pvf = data.pvfChecksum;
-          const rows = (data.items || []).filter((v: DTO) => tab !== "emblems" || /emblem/i.test(v.tag || "") || v.category === "徽章");
-          chunks.set(container, rows.map((v: DTO) => itemDTO({ ...v, pvfChecksum: pvf }, c, tab)));
-          if (page?.nextCursor) next[container] = page.nextCursor; else delete next[container];
-          // Replace each completed container, including deletions; never mix old pages.
-          const waiting = !more && same ? this.state.items.filter(i => !chunks.has(i.remote?.container || "")) : [];
-          this.patch({ items: merge([...previous, ...waiting], [...chunks.values()].flat(), i => i.key) });
-        });
-      }), () => this.inventory(tab));
+          const rows = (data.items || []).filter(
+            (v: DTO) =>
+              tab !== "emblems" ||
+              /emblem/i.test(v.tag || "") ||
+              v.category === "徽章",
+          );
+          items = merge(
+            items,
+            rows.map((v: DTO) => itemDTO({ ...v, pvfChecksum: pvf }, c, tab)),
+            (i) => i.key,
+          );
+          if (page?.nextCursor) next[container] = page.nextCursor;
+          this.patch({ items: [...items] });
+        }),
+        () => this.inventory(tab),
+      );
       if (signal.aborted || id !== this.current) return;
-      this.meta.inventory = { tab, owner: id, next, pvf, loading: false };
-      this.publish();
+      this.meta.inventory = { tab, next, pvf, loading: false };
+      this.patch({ items });
     } finally {
-      if (!signal.aborted) { this.meta.inventory.loading = false; this.publish(); }
+      if (!signal.aborted) {
+        this.meta.inventory.loading = false;
+        this.publish();
+      }
     }
   }
   async item(key: string) {
@@ -720,12 +766,13 @@ export class ConsoleAPI {
     if (!this.current) return;
     const id = this.current,
       signal = this.signal("mailbox");
-    await this.http.observe<DTO[]>(
+    const { data, page } = await this.http.get<DTO[]>(
       query(`/api/v1/characters/${segment(id)}/mailbox`, {
         limit: 30,
         cursor: more ? this.meta.mailNext : undefined,
       }),
-      signal, ({data, page}) => {
+      signal,
+    );
     if (signal.aborted || id !== this.current) return;
     this.meta.mailNext = page?.nextCursor || "";
     this.patch({
@@ -735,16 +782,15 @@ export class ConsoleAPI {
           id: v.mailId,
           characterId: id,
           title: v.title,
-          body: this.state.mails.find(m => m.id === v.mailId && m.characterId === id)?.body || "",
+          body: "",
           sender: v.sender,
           gold: safeNumber(v.gold),
-          items: this.state.mails.find(m => m.id === v.mailId && m.characterId === id)?.items || [],
+          items: [],
           createdAt: v.createdAt,
           claimed: v.claimed,
         })),
         (m) => m.id,
       ),
-    });
     });
   }
   async mail(id: string) {
@@ -763,7 +809,7 @@ export class ConsoleAPI {
                 id: a.itemId,
                 name: a.name || a.itemId,
                 count: safeNumber(a.count),
-                enhance: 0, amplify: 0, amplifyLevel: 0,
+                enhance: 0,
               })),
             }
           : m,
@@ -772,9 +818,6 @@ export class ConsoleAPI {
   }
   async quests(status = "active", q = "", more = false) {
     if (!this.current && status !== "catalog") return;
-    if (!more && (this.meta.questFilter.status !== status || (status === "catalog" && this.meta.questFilter.q !== q))) {
-      this.meta.quests = []; this.meta.questNext = ""; this.publish();
-    }
     this.meta.questFilter = { status, q };
     const id = this.current,
       signal = this.signal("quests"),
@@ -782,14 +825,15 @@ export class ConsoleAPI {
         status === "catalog"
           ? "/api/v1/quests"
           : `/api/v1/characters/${segment(id)}/quests`;
-    await this.http.observe(
+    const { data, page } = await this.http.get(
       query(path, {
         state: status === "catalog" ? undefined : status,
         q: status === "catalog" ? q : undefined,
         limit: 100,
         cursor: more ? this.meta.questNext : undefined,
       }),
-      signal, ({data, page}) => {
+      signal,
+    );
     if (signal.aborted || id !== this.current) return;
     const states =
       more || status === "catalog"
@@ -813,12 +857,21 @@ export class ConsoleAPI {
     this.meta.questNext = page?.nextCursor || "";
     this.meta.questPVF = data.pvfChecksum;
     this.patch({ questStates: { [id]: states } });
-    });
   }
-  async catalog(q: string, more = false, batchSize = 300) {
+  /** 加载物品分类计数（装备部位 / 堆叠物分段 / 可选职业）。 */
+  async itemCategories() {
+    const signal = this.signal("item-categories");
+    const { data } = await this.http.get("/api/v1/items/categories", signal);
+    if (signal.aborted) return;
+    this.meta.resources.itemCategories = data;
+    this.publish();
+  }
+  async catalog(q: string, more = false, batchSize = 300, filters: CatalogFilters = emptyCatalogFilters) {
     q = q.trim();
     if (![300, 500, 1000].includes(batchSize)) throw new Error("查询数量无效");
-    if (more && (this.meta.catalogQuery !== q || !this.meta.catalogNext)) return;
+    // 筛选条件一变，上一轮的 nextCursor 就不能再用。
+    const filterKey = catalogFilterKey(filters);
+    if (more && (this.meta.catalogQuery !== q || this.meta.catalogFilterKey !== filterKey || !this.meta.catalogNext)) return;
     const signal = this.signal("catalog");
     if (!more) {
       this.meta.catalog = [];
@@ -826,6 +879,7 @@ export class ConsoleAPI {
       this.meta.catalogTotal = 0;
     }
     this.meta.catalogQuery = q;
+    this.meta.catalogFilterKey = filterKey;
     this.meta.catalogLoading = true;
     this.publish();
     const c = this.state.characters.find(c => c.id === this.current) || ({ id: "", accountId: "" } as Character);
@@ -836,7 +890,7 @@ export class ConsoleAPI {
         if (seenCursors.has(cursor)) throw new Error("物品查询未能继续，请重新搜索");
         seenCursors.add(cursor);
         const { data, page } = await this.http.get<DTO>(query("/api/v1/items", {
-          q, limit: 100, cursor: cursor || undefined,
+          q, limit: 100, cursor: cursor || undefined, ...catalogFilterParams(filters),
         }), signal);
         if (signal.aborted) return;
         this.meta.catalog = merge(this.meta.catalog, (data.items || [])
@@ -904,6 +958,30 @@ export class ConsoleAPI {
   async ipRanges(signal?:AbortSignal) { return (await this.http.get("/api/v1/anti-cheat/ip-ranges",signal)).data; }
   async previewIPRange(target:string) { return (await this.http.get(query("/api/v1/anti-cheat/ip-ranges/preview",{target}))).data; }
   async createIPRange(input:{target:string;reason:string;expiresAt:string|null;requestId:string}) { return (await this.http.post("/api/v1/anti-cheat/ip-ranges",input)).data; }
+
+  // ---- 魔法封印 ----
+  async magicSealCatalog() {
+    const { data } = await this.http.get<any>("/api/v1/magic-seal/catalog");
+    return data as { options: { id: number; name: string; graded: boolean }[]; grades: Record<string, [number, number]>; maxCount: number };
+  }
+  async magicSealSlots(characterId: string) {
+    const { data } = await this.http.get<any>(`/api/v1/characters/${characterId}/inventory?container=equipment&limit=64`);
+    const rows = (data?.items ?? []) as any[];
+    return rows.filter((r) => r.itemId && Number(r.itemId) > 0).map((r) => ({
+      slot: Number(r.slot), itemId: String(r.itemId), name: String(r.name ?? ""),
+    }));
+  }
+  async magicSealState(characterId: string, container: string, slot: number, all = false) {
+    const suffix = all ? "?all=1" : "";
+    const { data } = await this.http.get<any>(
+      `/api/v1/characters/${characterId}/magic-seal/${container}/${slot}${suffix}`,
+    );
+    return data;
+  }
+  async magicSealSave(characterId: string, body: any) {
+    const { data } = await this.http.post<any>(`/api/v1/characters/${characterId}/magic-seal-operations`, body);
+    return data;
+  }
   async releaseIPRange(id:string) { return (await this.http.post(`/api/v1/anti-cheat/ip-ranges/${encodeURIComponent(id)}/release`,{confirm:true})).data; }
   async changeQQBinding(change:{accountId:string;qq:string;revision:number;action:"enable"|"disable"|"delete";requestId:string}) { return await this.http.post("/api/v1/anti-cheat/qq/bindings",change); }
   async qqBindings(search:string,offset:number,signal?:AbortSignal) {return (await this.http.get(query("/api/v1/anti-cheat/qq/bindings",{search,offset}),signal)).data;}
@@ -914,13 +992,123 @@ export class ConsoleAPI {
   async changeBan(change: import("../moderation").BanChange) {
     return await this.http.post<import("../moderation").Ban>("/api/v1/anti-cheat/bans",change,change.requestId);
   }
+  // 金币寄售托底收购：配置存在网关侧（data/gold_consign_buyback.json），
+  // 不放进 meta.resources —— 它不是「本服覆盖表」，读写都直连 v1 端点。
+  async goldConsignBuyback() {
+    const signal = this.signal("gold-consign-buyback");
+    const { data } = await this.http.get("/api/v1/hot-update/gold-consign-buyback", signal);
+    if (signal.aborted) return;
+    return data;
+  }
+  async goldConsignBuybackUpdate(body: unknown) {
+    const key = crypto.randomUUID();
+    const { data } = await this.http.post("/api/v1/hot-update/gold-consign-buyback", body, key);
+    return data;
+  }
+  async hotUpdate() {
+    const signal = this.signal("hot-update");
+    const { data } = await this.http.get("/api/v1/hot-update", signal);
+    if (signal.aborted) return;
+    this.meta.resources.hotUpdate = data;
+    this.publish();
+  }
+  async hotUpdateSell(body: {
+    itemId: number;
+    sellGold: number;
+    clear?: boolean;
+  }) {
+    const key = crypto.randomUUID();
+    const { data } = await this.http.post("/api/v1/hot-update/sell", body, key);
+    this.meta.resources.hotUpdate = {
+      ...this.meta.resources.hotUpdate,
+      ...(data as DTO),
+    };
+    this.publish();
+    return data;
+  }
+  async hotUpdateUpgrade(body: {
+    mode: string;
+    level: number;
+    /** 百分比（0–100）。服务端按 十万分比 = percent × 1000 换算后落库。 */
+    successPercent?: number;
+    /** 旧的十万分比入参，仅为兼容保留。 */
+    weight?: number;
+    clear?: boolean;
+  }) {
+    const key = crypto.randomUUID();
+    const { data } = await this.http.post(
+      "/api/v1/hot-update/upgrade",
+      body,
+      key,
+    );
+    this.meta.resources.hotUpdate = {
+      ...this.meta.resources.hotUpdate,
+      ...(data as DTO),
+    };
+    this.publish();
+    return data;
+  }
+  async hotUpdateEpic(body: {
+    characterId: number;
+    rateMultiplier: number;
+    clear?: boolean;
+  }) {
+    const key = crypto.randomUUID();
+    const { data } = await this.http.post(
+      "/api/v1/hot-update/epic-rate",
+      body,
+      key,
+    );
+    this.meta.resources.hotUpdate = {
+      ...this.meta.resources.hotUpdate,
+      ...(data as DTO),
+    };
+    this.publish();
+    return data;
+  }
+  /**
+   * 设置**深渊稀有度表**覆盖（整张 `[basis of rarity dicision]`，按百分比录入）。
+   *
+   * 与 `hotUpdateEpic`（时空裂缝的倍率）是两件事。这里决定深渊每次命中落在哪个
+   * 稀有度：每行 6 个百分比（普通/高级/稀有/神器/史诗/传说），整行和为 100，
+   * 行号 = 深渊档位 - 1。后端换算成 PVF 那套 1..1000000 的累积上界。
+   *
+   * 写完后重新拉一次列表：POST 只回 count，不刷新会看到旧值。
+   */
+  async hotUpdateAbyssRarity(body: {
+    scopeType: "global" | "account" | "character";
+    scopeId?: string;
+    rows?: number[][];
+    clear?: boolean;
+  }) {
+    const key = crypto.randomUUID();
+    await this.http.post("/api/v1/hot-update/abyss-rarity", body, key);
+    return this.hotUpdate();
+  }
+  async hotUpdateMagicBox(body: {
+    boxItemId: number;
+    groups: { itemId: number; weight: number; count: number }[];
+    clear?: boolean;
+  }) {
+    const key = crypto.randomUUID();
+    const { data } = await this.http.post(
+      "/api/v1/hot-update/magic-box",
+      body,
+      key,
+    );
+    this.meta.resources.hotUpdate = {
+      ...this.meta.resources.hotUpdate,
+      ...(data as DTO),
+    };
+    this.publish();
+    return data;
+  }
   async activities() {
     const signal = this.signal("activities");
-    await this.http.observe("/api/v1/activities", signal, ({data}) => {
-      if (signal.aborted) return;
-      this.meta.resources.activities = data;
-      this.publish();
-    });
+    const { data } = await this.http.get("/api/v1/activities", signal);
+    if (signal.aborted) return;
+    this.meta.resources.activities = data;
+    this.publish();
   }
   async pvfMode(mode?: "disk" | "memory") {
     const signal = this.signal("pvfMode");
@@ -929,6 +1117,28 @@ export class ConsoleAPI {
       : (await this.http.get("/api/v1/settings/pvf", signal)).data;
     if (signal.aborted) return;
     this.meta.resources.pvfMode = data;
+    this.publish();
+  }
+  /** PVF 版本一致性：GM 侧 / 游戏服 / 网关期望 三方对比。 */
+  async pvfStatus() {
+    const signal = this.signal("pvfStatus");
+    const { data } = await this.http.get("/api/v1/pvf/status", signal);
+    if (signal.aborted) return;
+    this.meta.resources.pvfStatus = data;
+    this.publish();
+  }
+  /** 启动「从服务端同步 PVF」（后台任务，几分钟）。 */
+  async pvfSyncStart() {
+    const { data } = await this.http.post("/api/v1/pvf/sync", {});
+    this.meta.resources.pvfSync = data;
+    this.publish();
+  }
+  /** 查询同步进度。 */
+  async pvfSyncStatus() {
+    const signal = this.signal("pvfSync");
+    const { data } = await this.http.get("/api/v1/pvf/sync", signal);
+    if (signal.aborted) return;
+    this.meta.resources.pvfSync = data;
     this.publish();
   }
   async systemSettings(enabled?: boolean) {
@@ -974,9 +1184,10 @@ export class ConsoleAPI {
         ["adventure", "adventure-name"],
       ].filter(([name]) => names.includes(name)).map(([name, path]) => async () => {
         if (!this.meta.features[name + ".read"]) return;
-        await this.http.observe(
+        const { data } = await this.http.get(
           name === "adventure" ? `/api/v1/accounts/${segment(c.accountId)}/${path}` : `/api/v1/characters/${segment(id)}/${path}`,
-          signal, ({data}) => {
+          signal,
+        );
         if (signal.aborted || id !== this.current) return;
         this.meta.resources[name === "adventure" ? "adventureName" : name] = data;
         if (name === "level") {
@@ -1008,8 +1219,6 @@ export class ConsoleAPI {
             growType: data.balance.growType,
           };
         }
-        this.publish();
-        });
       }),
       () => this.growth(names),
     );
@@ -1045,33 +1254,49 @@ export class ConsoleAPI {
     this.patch({
       benefits: merge(
         more ? this.state.benefits : [],
-        (data || []).map((v) => ({
-          id: v.id,
-          name: v.reward.title,
-          gold: v.reward.gold,
-          cera: v.reward.cera,
-          grantScope: v.scope,
-          enabled: v.enabled,
-          scope: v.autoNewCharacters
-            ? ("future" as const)
-            : ("existing" as const),
-          recipients: [],
-          revision: v.revision,
-          scopeLabel: v.scope === "account" ? "每账号一次" : "每角色一次",
-          rewardSummary: [
-            v.reward.cera
-              ? `点券 ${Number(v.reward.cera).toLocaleString()}`
-              : "",
-            v.reward.gold
-              ? `金币 ${Number(v.reward.gold).toLocaleString()}`
-              : "",
-            ...(v.reward.attachments || []).map(
-              (a: DTO) => `${v.itemName || a.name || a.itemId} × ${a.count}`,
-            ),
-          ]
-            .filter(Boolean)
-            .join("；"),
-        })),
+        (data || []).map((v) => {
+          const names: string[] = v.reward.itemNames || [];
+          const items = (v.reward.attachments || []).map(
+            (a: DTO, index: number) => ({
+              id: String(a.itemId ?? ""),
+              name: names[index] || "",
+              count: Number(a.count || 0),
+            }),
+          );
+          const autoNew = v.autoNewCharacters !== false;
+          const autoExisting = v.autoExistingCharacters !== false;
+          return {
+            id: v.id,
+            name: v.reward.title,
+            gold: v.reward.gold,
+            cera: v.reward.cera,
+            items,
+            grantScope: v.scope,
+            enabled: v.enabled,
+            audience: autoNew && autoExisting
+              ? ("all" as const)
+              : autoNew
+                ? ("new" as const)
+                : ("existing" as const),
+            recipients: [],
+            revision: v.revision,
+            scopeLabel: v.scope === "account" ? "每账号一次" : "每角色一次",
+            rewardSummary: [
+              v.reward.cera
+                ? `点券 ${Number(v.reward.cera).toLocaleString()}`
+                : "",
+              v.reward.gold
+                ? `金币 ${Number(v.reward.gold).toLocaleString()}`
+                : "",
+              ...items.map(
+                (item: { id: string; name: string; count: number }) =>
+                  `${item.name || item.id} × ${item.count}`,
+              ),
+            ]
+              .filter(Boolean)
+              .join("；"),
+          };
+        }),
         (b) => b.id,
       ),
     });

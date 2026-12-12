@@ -1,5 +1,6 @@
-.compose-layout.item-compose-layout,
-.benefit-create-layout.with-item-picker { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(380px, .85fr); gap: 20px; align-items: start; }
+/* 邮件页：上下布局
+   —— 写邮件在上（可折叠），物品查找在下全宽且 sticky 悬浮。 */
+.compose-layout.item-compose-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .item-picker-column { display: grid; gap: 20px; min-width: 0; }
 .item-picker-column .summary-panel { position: static; }
 .item-picker { min-width: 0; }
@@ -9,10 +10,9 @@
 .item-picker-search > svg { position: absolute; left: 12px; color: var(--text-3); pointer-events: none; }
 .item-picker-search input { padding-left: 38px; width: 100%; }
 .item-picker-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 52px; font-size: 12px; }
-.item-picker-toolbar label { display: flex; align-items: center; gap: 7px; }
+.item-picker-toolbar label { display: flex; align-items: center; gap: 7px; margin-left: auto; }
 .item-picker-toolbar select { width: 82px; }
-.item-picker-results { height: clamp(360px, 53vh, 660px); overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; border-block: 1px solid var(--glass-border); }
-.item-picker-row { display: flex; align-items: center; gap: 10px; padding: 12px 2px; border-bottom: 1px solid var(--glass-border); }
+.item-picker-results { border-block: 1px solid var(--glass-border); }
 .item-picker-info { display: grid; gap: 4px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .item-picker-info strong { font-size: 13px; line-height: 1.5; }
 .item-picker-info small { font-size: 11px; color: var(--text-3); line-height: 1.4; }
@@ -21,16 +21,200 @@
 .item-picker-select-all .muted { margin-left: auto; }
 .item-picker-actions { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 16px; }
 .item-picker-actions .field { margin: 0; max-width: 140px; }
-.item-picker-pagination { padding-top: 12px; display: flex; justify-content: center; }
+.item-picker-pagination { padding-top: 16px; display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.item-picker-pagination .muted { font-size: 12px; }
 .item-picker-empty { display: flex; align-items: center; justify-content: center; height: 180px; padding: 20px; color: var(--text-3); text-align: center; font-size: 13px; }
 .attachment-empty { color: var(--text-3); padding: 20px 0; font-size: 13px; }
+/* ── 福利页：目录就地铺在奖励行下面（inline） ─────────────────────
+   用的是同一套分类 / 筛选 / 表格 / 翻页，只是把容器从右侧窄栏换成行下方的全宽块。 */
+.item-picker-inline {
+  margin: 10px 0 12px;
+  padding: 14px 16px 12px;
+  box-shadow: none;
+  background: color-mix(in srgb, var(--surface-input) 45%, transparent);
+}
+.item-picker-inline .panel-heading { padding: 0 0 8px; margin-bottom: 8px; }
+.item-picker-inline .panel-heading h3 { font-size: 13px; }
+/* 没有「已添加」栏，表格独占剩余宽度 */
+.item-picker-inline .item-picker-body { grid-template-columns: 142px minmax(0, 1fr); gap: 12px; }
+.item-picker-inline .item-picker-toolbar { min-height: 42px; }
+.item-picker-inline .item-picker-table { font-size: 12.5px; }
+.item-picker-inline .item-picker-table thead th { padding: 8px 10px; }
+.item-picker-inline .item-picker-table tbody td { padding: 8px 10px; }
+/* 表宽真不够时由结果区自己横滚，不把整页顶出横向滚动条 */
+.item-picker-inline .item-picker-results { overflow-x: auto; }
+@media (max-width: 1300px) {
+  .item-picker-inline .item-picker-job-cell { display: none; }
+}
+@media (max-width: 1100px) {
+  .item-picker-inline .item-picker-exp-cell { display: none; }
+  .item-picker-inline .item-picker-body { grid-template-columns: minmax(0, 1fr); }
+}
 .benefit-create-layout .benefit-create { margin-bottom: 0; }
 .benefit-create-layout { margin-bottom: 20px; }
 .selected-reward { display: grid; gap: 8px; margin-top: 14px; padding: 14px; border: 1px solid var(--glass-border); border-radius: 12px; }
 .selected-reward small { color: var(--text-3); }
 @media(max-width: 1150px) {
- .compose-layout.item-compose-layout, .benefit-create-layout.with-item-picker { grid-template-columns: minmax(0, 1fr); }
+ .compose-layout.item-compose-layout { grid-template-columns: minmax(0, 1fr); }
  .item-picker-column { grid-row: 2; }
- .item-picker-results { height: 420px; }
 }
 @media(max-width: 600px) { .item-picker-actions { align-items: stretch; } .item-picker-actions .primary { flex: 1; } }
+
+/* ── 分类侧栏 + 筛选行（对齐 S4A21 的发放物品页） ─────────────────── */
+/* 三栏：分类 | 物品表格 | 已添加清单 */
+.item-picker-body { display: grid; grid-template-columns: 142px minmax(0, 1fr) 210px; gap: 14px; align-items: start; }
+.item-picker-main { min-width: 0; display: grid; gap: 0; }
+/* 分类栏也不 sticky：它有 30 项、比视口还高，粘住会自己长出内滚动条，
+   正是这次要消掉的东西。跟随页面滚动即可。 */
+.item-picker-rail {
+  display: grid; gap: 1px; align-content: start;
+  padding-right: 10px; border-right: 1px solid var(--glass-border);
+}
+.item-picker-cat-group { display: grid; gap: 1px; margin-top: 4px; }
+.item-picker-cat {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-2);
+  font: inherit; font-size: 12px; line-height: 1.4; text-align: left; cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.item-picker-cat > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-picker-cat > em { font-style: normal; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.item-picker-cat:hover { background: var(--hover-subtle); color: var(--text-1); }
+.item-picker-cat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.item-picker-cat.active { background: var(--accent-soft); color: var(--text-1); font-weight: 600; }
+.item-picker-cat.active > em { color: var(--accent); }
+/* 大类标题是折叠开关：箭头在左，数字靠右 */
+.item-picker-cat-head { font-weight: 600; color: var(--text-1); justify-content: flex-start; gap: 6px; }
+.item-picker-cat-head > em { margin-left: auto; }
+.item-picker-cat-caret { flex-shrink: 0; color: var(--text-3); }
+.item-picker-cat-leaf { padding-left: 18px; font-size: 11.5px; }
+.item-picker-rail-hint { margin: 6px 8px; font-size: 11px; color: var(--text-3); line-height: 1.5; }
+
+.item-picker-filters {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--glass-border);
+}
+.item-picker-filters select { width: auto; min-width: 96px; font-size: 12px; padding-block: 6px; }
+.item-picker-range { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); }
+.item-picker-range input { width: 66px; font-size: 12px; padding-block: 6px; }
+.item-picker-range-sep { color: var(--text-3); }
+.item-picker-reset { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; margin-left: auto; }
+
+@media(max-width: 1150px) {
+  .item-picker-body { grid-template-columns: minmax(0, 1fr); }
+  .item-picker-rail {
+    grid-auto-flow: column; grid-auto-columns: max-content; align-items: center;
+    max-height: none; overflow-x: auto; overflow-y: hidden;
+    padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--glass-border);
+  }
+  .item-picker-cat-group { display: contents; }
+  .item-picker-cat { width: auto; white-space: nowrap; }
+  .item-picker-cat-leaf { padding-left: 10px; }
+}
+
+/* ── 邮件页专属：上下布局 + 写邮件折叠 + 物品查找悬浮 ────────────── */
+/* 三块按 order 排：写邮件 → 本次发放 → 查找物品。
+   aside 用 display:contents 拆开，让 ItemPicker / 汇总面板直接参与 grid；
+   否则 sticky 只在 aside 内生效（aside 只有一屏高，粘不住）。 */
+.item-compose-layout > form { order: 1; }
+.item-compose-layout .item-picker-column { display: contents; }
+.item-compose-layout .summary-panel { order: 2; }
+/* 面板本身不 sticky：表格 + 分页比视口高，粘住会把下半截顶出屏幕。
+   只保留悬浮阴影（视觉浮起），滚动跟随交给页面，分类栏自己 sticky。 */
+.item-compose-layout .item-picker {
+  order: 3;
+  box-shadow: 0 18px 44px -32px rgba(15, 23, 42, .45);
+}
+
+/* 折叠按钮：标题栏最右侧 */
+.compose-heading-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.compose-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.compose-body[hidden] { display: none; }
+
+/* 全宽后每行更宽松，但保持紧凑 */
+.item-compose-layout .item-picker-use { padding: 6px 9px; font-size: 11.5px; }
+.item-compose-layout .item-picker-toolbar { min-height: 44px; gap: 6px; }
+/* 悬浮面板压低高度：粘在顶部时别把整屏占满 */
+/* 列表不再设固定高度：页面只有一个滚动条，内容自然展开。 */
+
+/* 小屏不做 sticky（本来就没有"滚动跟随"的空间，反而挡内容） */
+@media(max-width: 900px) {
+  .item-compose-layout .item-picker { position: static; box-shadow: none; }
+}
+/* ── 物品表格（对齐 S4A21 的发放物品页）─────────────────────────── */
+/* 表格取代原来的卡片行：列对齐、信息一眼扫完，行高比卡片小但更清晰。 */
+.item-picker-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.item-picker-table thead th {
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--glass-border);
+  white-space: nowrap;
+}
+.item-picker-table tbody td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--glass-border);
+  vertical-align: middle;
+  color: var(--text-2);
+}
+.item-picker-table tbody tr:hover { background: var(--hover-subtle); }
+.item-picker-table tbody tr:last-child td { border-bottom: 0; }
+.item-picker-name-cell { color: var(--text-1); font-weight: 500; }
+.item-picker-id-cell { width: 108px; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.item-picker-check-cell { width: 46px; }
+.item-picker-exp-cell { width: 158px; font-size: 12px; color: var(--text-3); }
+.item-picker-action-cell { width: 104px; text-align: right; }
+.item-picker-table .item-picker-use { min-width: 72px; }
+
+/* 工具条里的「已选 N 种」 */
+.item-picker-selected { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+
+/* 搜索/筛选控件放大一档，原来是 12px 偏小 */
+.item-picker-search input { font-size: 13px; padding-block: 9px; }
+.item-picker-filters select,
+.item-picker-filters input { font-size: 12.5px; padding-block: 7px; }
+/* ── 新增列宽（LV / 品质 / 类型 / 使用职业）──────────────────────── */
+.item-picker-lv-cell { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.item-picker-rarity-cell { width: 74px; }
+.item-picker-type-cell { width: 98px; }
+.item-picker-job-cell { width: 148px; font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
+
+/* ── 已添加清单（第三栏）────────────────────────────────────────── */
+.item-picker-added {
+  display: grid; gap: 10px; align-content: start;
+  padding-left: 14px; border-left: 1px solid var(--glass-border);
+}
+.item-picker-added-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.item-picker-added-head em { font-style: normal; font-size: 11.5px; color: var(--text-3); }
+.item-picker-added ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.item-picker-added li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--glass-border); border-radius: 8px;
+}
+.item-picker-added-info { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.item-picker-added-info strong { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-picker-added-info small { font-size: 11px; color: var(--text-3); }
+.item-picker-added li > em { flex-shrink: 0; font-style: normal; font-size: 12px; color: var(--accent); }
+.item-picker-added-empty { font-size: 12px; color: var(--text-3); line-height: 1.6; }
+
+/* 窄屏：先收掉第三栏（落到下面通栏），再收掉分类栏 */
+@media(max-width: 1439px) {
+  .item-picker-body { grid-template-columns: 142px minmax(0, 1fr); }
+  .item-picker-added { grid-column: 1 / -1; padding-left: 0; border-left: 0; border-top: 1px solid var(--glass-border); padding-top: 12px; }
+  .item-picker-added ul { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+}

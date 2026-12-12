@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -234,24 +235,9 @@ func (ix *itemIndex) build(ctx context.Context) error {
 	if err := collectItemRefs(source, itemListEquipment, "equipment", refs); err != nil {
 		return err
 	}
-	ids := make([]uint32, 0, len(refs))
-	for id := range refs {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-
-	entries := make([]itemEntry, 0, len(ids))
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		entry := refs[id]
-		parseItemEntry(source, &entry)
-		if strings.TrimSpace(entry.Name) == "" {
-			// 没有名字的条目对发放页没有意义，且会让搜索出现空白行。
-			continue
-		}
-		entries = append(entries, entry)
+	entries, err := ix.assembleEntries(ctx, source, refs, nil, nil)
+	if err != nil {
+		return err
 	}
 
 	ix.mu.Lock()
@@ -259,6 +245,162 @@ func (ix *itemIndex) build(ctx context.Context) error {
 	ix.mu.Unlock()
 	ix.writeCache(entries, itemIndexSourceChecksum(source))
 	return nil
+}
+
+// buildIncremental 与 build 相同，但对 documentPath 未受 changedSet 影响、且在
+// 上一代缓存里已有解析结果的条目直接复用，只重新解析新增/变更的物品。
+func (ix *itemIndex) buildIncremental(ctx context.Context, prev []itemEntry, changedSet map[string]struct{}) error {
+	source, err := ix.srv.source()
+	if err != nil {
+		return err
+	}
+	refs := make(map[uint32]itemEntry, 4096)
+	if err := collectItemRefs(source, itemListStackable, "stackable", refs); err != nil {
+		return err
+	}
+	if err := collectItemRefs(source, itemListEquipment, "equipment", refs); err != nil {
+		return err
+	}
+	prevByPath := make(map[string]itemEntry, len(prev))
+	for _, entry := range prev {
+		prevByPath[normalizePVFPath(entry.documentPath())] = entry
+	}
+	entries, err := ix.assembleEntries(ctx, source, refs, prevByPath, changedSet)
+	if err != nil {
+		return err
+	}
+
+	ix.mu.Lock()
+	ix.setEntriesLocked(entries)
+	ix.mu.Unlock()
+	ix.writeCache(entries, itemIndexSourceChecksum(source))
+	return nil
+}
+
+// assembleEntries 把 .lst 引用解析成条目列表。parseItemEntry 之间互不共享可变
+// 状态，source.ReadText 只读（Archive 用 sync.Map、pvfCache 有锁），所以按
+// item_details 的同一套约定并行解析、按原顺序组装，保证输出与串行一致。
+// prevByPath 非 nil 时，未受 changedSet 影响的条目直接复用旧解析结果。
+func (ix *itemIndex) assembleEntries(ctx context.Context, source dnfpvf.Source, refs map[uint32]itemEntry, prevByPath map[string]itemEntry, changedSet map[string]struct{}) ([]itemEntry, error) {
+	ids := make([]uint32, 0, len(refs))
+	for id := range refs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 32 {
+		workers = 32
+	}
+	results := make([]itemEntry, len(ids))
+	keep := make([]bool, len(ids))
+	jobCh := make(chan int, workers*2)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobCh {
+				if ctx.Err() != nil {
+					continue
+				}
+				entry := refs[ids[i]]
+				if prevByPath != nil {
+					docPath := normalizePVFPath(entry.documentPath())
+					if old, ok := prevByPath[docPath]; ok && old.Kind == entry.Kind && !pathAffected(docPath, changedSet) {
+						// 同一 PVF 文件在旧缓存里已解析过，字段必然相同；
+						// 仅当 .lst 改了 ID 映射时同步新 ID。
+						old.ID = entry.ID
+						results[i] = old
+						keep[i] = true
+						continue
+					}
+				}
+				parseItemEntry(source, &entry)
+				if strings.TrimSpace(entry.Name) == "" {
+					// 没有名字的条目对发放页没有意义，且会让搜索出现空白行。
+					continue
+				}
+				results[i] = entry
+				keep[i] = true
+			}
+		}()
+	}
+	go func() {
+		for i := range ids {
+			jobCh <- i
+		}
+		close(jobCh)
+	}()
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries := make([]itemEntry, 0, len(ids))
+	for i := range ids {
+		if keep[i] {
+			entries = append(entries, results[i])
+		}
+	}
+	return entries, nil
+}
+
+// startIncremental 与 start 相同，但当磁盘缓存因 PVF 换代失效时，尝试复用旧
+// 缓存里未受变更影响的条目，而不是全部重新解析。
+func (ix *itemIndex) startIncremental(ctx context.Context, changedSet map[string]struct{}) {
+	ix.startOnce.Do(func() {
+		if err := ix.loadCache(); err != nil {
+			ix.srv.cfg.Logger("dnf90 gm item index cache unusable, incremental rebuild", "error", err)
+		}
+		if ix.isReady() {
+			return
+		}
+		prev, err := ix.loadPrevEntries()
+		if err != nil {
+			ix.srv.cfg.Logger("dnf90 gm item index previous cache unusable, full parse", "error", err)
+			prev = nil
+		}
+		started := time.Now()
+		var buildErr error
+		if prev != nil {
+			buildErr = ix.buildIncremental(ctx, prev, changedSet)
+		} else {
+			buildErr = ix.build(ctx)
+		}
+		if buildErr != nil {
+			ix.mu.Lock()
+			ix.buildEr = buildErr
+			ix.mu.Unlock()
+			ix.srv.cfg.Logger("dnf90 gm item index build failed", "error", buildErr)
+			return
+		}
+		ix.mu.RLock()
+		count := len(ix.entries)
+		ix.mu.RUnlock()
+		ix.srv.cfg.Logger("dnf90 gm item index ready",
+			"items", count, "elapsed_ms", time.Since(started).Milliseconds(),
+			"reused", len(prev))
+	})
+}
+
+// loadPrevEntries 读上一代缓存条目，只校验版本不校验 PVF 哈希（哈希已换代正是
+// 走到这里的原因）；字段是否仍有效由调用方按变更清单判断。
+func (ix *itemIndex) loadPrevEntries() ([]itemEntry, error) {
+	raw, err := os.ReadFile(ix.cachePath)
+	if err != nil {
+		return nil, err
+	}
+	var payload itemIndexFile
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Version != itemIndexVersion || len(payload.Entries) == 0 {
+		return nil, fmt.Errorf("item index cache version %d is stale", payload.Version)
+	}
+	return payload.Entries, nil
 }
 
 func (ix *itemIndex) writeCache(entries []itemEntry, checksum string) {

@@ -49,7 +49,7 @@ class ProcessCoreClient extends CoreClient {
     }
     final process = await Process.start(
       executable,
-      const [],
+      ['--state-directory', '$directory${Platform.pathSeparator}.state'],
       workingDirectory: directory,
     );
     if (_disposed) {

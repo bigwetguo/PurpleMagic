@@ -386,6 +386,10 @@ public sealed class LauncherEngine : IDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             try { await game.WaitForExitAsync(timeout.Token); } catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
             if (game.HasExited) throw new InvalidOperationException($"客户端提前退出（代码 {game.ExitCode}），请等待约 20 秒后重试。");
+            // 原生辅助注入默认关闭（DNFBRIDGE_NATIVE_HELPER=1 才执行），且只在直接子进程路径尝试；
+            // 反作弊保护启动的进程不走这里。失败只写日志，不影响登录。
+            if (handoffMode == "direct_child" && NativeHelperInjector.Enabled)
+                await NativeHelperInjector.Inject(game.Id, AppContext.BaseDirectory, stateRoot);
 #if ANTICHEAT
             guard = null; // Ownership remains with the launcher until game/launcher exit.
 #endif

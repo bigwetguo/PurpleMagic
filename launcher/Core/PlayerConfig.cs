@@ -49,9 +49,11 @@ public static class GameContract
 
     public static string Arguments(string token, string host, int port)
     {
-        if (!Regex.IsMatch(token, "^de509f65[a-f0-9]{24}$") || !System.Net.IPAddress.TryParse(host, out _) || port is < 1024 or > 65535)
+        if (!Regex.IsMatch(token, "^de509f65[a-f0-9]{24}$") || port is < 1024 or > 65535)
             throw new InvalidDataException("登录凭据或游戏入口无效。");
-        return $"99?{host}?{port}?0?{token}?01?1?0?0?0?0?1?9n2b1c8r3w7y?0?0?19847";
+        // 游戏进程只接受 IP 字面量：域名先解析，解析失败则拒绝启动。
+        var address = HostResolver.ToHost(host);
+        return $"99?{address}?{port}?0?{token}?01?1?0?0?0?0?1?9n2b1c8r3w7y?0?0?19847";
     }
     public static async Task VerifyClient(string directory, PlayerProfile profile)
     {

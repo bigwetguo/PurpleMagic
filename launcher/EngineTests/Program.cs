@@ -36,6 +36,13 @@ if (args.Length == 2 && args[0] == "--interop") { await Integration.Run(args[1])
 if (args.Length == 2 && args[0] == "--news-interop") { await NewsIntegration.Run(args[1]); return; }
 if (args.Length == 2 && args[0] == "--bundle-lifecycle") { await BundleLifecycleChecks.Run(args[1]); return; }
 if (args.Length == 2 && args[0] == "--bundle-exit") { await BundleExitChecks.Run(args[1]); return; }
+if (args.Length == 4 && args[0] == "--native-helper-inject")
+{
+    var injected = await NativeHelperInjector.Inject(int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), args[2], args[3]);
+    Console.WriteLine($"native-helper exit={injected.ExitCode} success={injected.Succeeded}");
+    Console.WriteLine(injected.Detail);
+    return;
+}
 
 if (args.Length == 2 && args[0] == "--diagnostic-benchmark") { await DiagnosticBenchmark.Run(args[1]); return; }
 if (args.Length == 1 && args[0] == "--diagnostic-at5t-child") { DiagnosticChecks.MemoryChild(true); return; }

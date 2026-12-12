@@ -78,7 +78,7 @@ export async function prepareOperation(
     const details = await Promise.all(keys.map(async key => {
       const item = api.state.items.find((i) => i.key === key);
       if (!item?.remote) throw new Error("物品列表已变更，请重新选择");
-      const o = item.remote.options || (await api.http.fresh(
+      const o = item.remote.options || (await api.http.get(
         `${base}/inventory/${segment(item.remote.container)}/${item.slot}/options`,
       )).data;
       return {item, o};
@@ -133,14 +133,11 @@ export async function prepareOperation(
           options.upgradeLevel = d.enhance;
         }
         if (changed(d.amplify, item.amplify)) {
-          if (!e?.canAmplify) throw new Error("此物品不支持增幅");
-          integer(d.amplify, 0, 4);
-          options.amplifyType = d.amplify;
-        }
-        if (changed(d.amplifyLevel, item.amplifyLevel)) {
-          if (!e?.canAmplify) throw new Error("此物品不支持增幅");
-          integer(d.amplifyLevel, 0, e.maxUpgradeLevel);
-          options.upgradeLevel = d.amplifyLevel;
+          const amplifyType = Number(d.amplify || 0);
+          integer(amplifyType, 0, 4);
+          options.amplifyType = amplifyType;
+          // GM 强制：普通强化装备也能直接转成增幅装备（后端据此跳过 55 级/稀有度门槛）
+          if (amplifyType > 0 && !e?.canAmplify) options.forceAmplify = true;
         }
         if (changed(d.forge, item.forge)) {
           if (!e?.canForge) throw new Error("此物品不支持锻造");
@@ -170,6 +167,7 @@ export async function prepareOperation(
           options.expirationDays !== undefined
             ? `有效期重设为 ${options.expirationDays} 天`
             : "",
+
         ].filter(Boolean);
         p.summary = `${labels[0]}：${changes.join("；")}`;
         if (!Object.keys(options).length) throw new Error("没有需要保存的修改");
@@ -254,7 +252,7 @@ export async function prepareOperation(
     });
   } else if (command.kind === "reset-skill-points") {
     if (!c || command.characterId !== c.id) throw new Error("角色已切换");
-    const { data } = await api.http.fresh(base + "/skill-points");
+    const { data } = await api.http.get(base + "/skill-points");
     p.summary = `按 Lv.${data.level} 恢复 SP / TP 总量为 ${data.definition.sp} / ${data.definition.tp}，清除额外点数，保留已学技能和已用点数`;
     await preview(p.summary, base + "/skill-point-operations", {
       accountId: c.accountId, action: "reset_defaults", target: "both", amount: "0",
@@ -365,7 +363,7 @@ export async function prepareOperation(
     p.summary = p.steps.map((s) => s.label).join("；");
   } else if (command.kind === "activity-save") {
     if (!api.meta.features["activities.write"]) throw new Error("当前服务尚未开放活动配置保存");
-    const { data } = await api.http.fresh<ActivitySnapshot>("/api/v1/activities");
+    const { data } = await api.http.get<ActivitySnapshot>("/api/v1/activities");
     publishActivities(api, data);
     if (data.revision !== command.revision) throw new ApiError("活动配置已更新，请按当前状态重新选择", 409, "revision_conflict");
     const changes = activityChanges(data, command.activities);
@@ -379,39 +377,48 @@ export async function prepareOperation(
     }, { kind: "activities" });
   } else if (command.kind === "benefit-create") {
     const reward = benefitReward(command);
-    let itemFields: DTO = {};
-    if (reward.item) {
-      const { data } = await api.http.fresh(`/api/v1/items/${segment(reward.item.id)}/grant-options`);
-      if (data.kind === "equipment" && reward.item.count !== 1)
-        throw new Error("装备每封邮件数量为 1");
-      reward.summary = `${data.name}（${reward.item.id}）× ${reward.item.count.toLocaleString()}`;
-      itemFields = { itemId: reward.item.id, count: reward.item.count, pvfChecksum: data.pvfChecksum,
-        options: { reinforce: 0, amplifyType: 0, forgingLevel: 0, expireDays: 0, equipmentQuality: "default" } };
+    const items: { itemId: string; count: number }[] = [];
+    const names: string[] = [];
+    for (const item of reward.items) {
+      const { data } = await api.http.get(`/api/v1/items/${segment(item.id)}/grant-options`);
+      if (data.kind === "equipment" && item.count !== 1)
+        throw new Error(`装备 ${data.name || item.id} 每封邮件数量必须为 1`);
+      items.push({ itemId: item.id, count: item.count });
+      names.push(data.name || item.name || item.id);
     }
-    p.target =
-      "全部现有角色" + (command.scope === "future" ? "及未来角色" : "") +
-      (reward.grantScope === "account" ? "，同账号仅发一次" : "");
-    p.summary = `${command.name} · ${reward.grantScope === "account" ? "每账号一次" : "每角色一次"} · ${reward.summary}${reward.cera ? " · 直接存入账号" : ""}${command.enabled ? " · 创建后立即启用" : ""}`;
+    const summary = [
+      reward.gold ? `金币 ${reward.gold.toLocaleString()}` : "",
+      reward.cera ? `点券 ${reward.cera.toLocaleString()}（存入账号）` : "",
+      ...items.map((item, index) => `${names[index]}（${item.itemId}）× ${item.count.toLocaleString()}`),
+    ].filter(Boolean).join("；");
+    const audienceLabel = {
+      all: "全部账号与角色（现有 + 新建）",
+      existing: "仅现有账号与角色",
+      new: "仅新建账号与角色（规则创建前已有的不发）",
+    }[reward.audience];
+    p.target = audienceLabel + (reward.grantScope === "account" ? "，同账号仅发一次" : "");
+    p.summary = `${command.name} · ${reward.grantScope === "account" ? "每账号一次" : "每角色一次"} · ${summary}${command.enabled ? " · 创建后立即启用" : ""}`;
     add("创建福利规则", "/api/v1/benefits", {
       title: command.name,
       body: command.name,
       gold: reward.gold,
-      ...(reward.cera ? { cera: reward.cera } : {}),
-      ...itemFields,
+      cera: reward.cera,
+      items,
       scope: reward.grantScope,
-      autoNewCharacters: command.scope === "future",
+      autoNewCharacters: reward.audience !== "existing",
+      autoExistingCharacters: reward.audience !== "new",
     });
     if (command.enabled)
       add(
         "启用自动发放",
         "",
-        { confirm: true, enabled: true },
+        { confirm: true, enabled: true, autoExistingCharacters: reward.audience !== "new" },
         { kind: "benefit-enable" },
       );
   } else if (command.kind === "benefit-redeliver") {
     if (!api.meta.features.backgroundBenefits) throw new Error("补发服务尚未就绪，请刷新页面后重试");
     const path = `/api/v1/benefits/${segment(command.id)}`;
-    const { data: rule } = await api.http.fresh(path);
+    const { data: rule } = await api.http.get(path);
     if (!rule.enabled) throw new Error("请先启用福利规则再补发");
     p.title = "确认补发未收到的福利";
     p.target = rule.reward.title;
@@ -420,7 +427,7 @@ export async function prepareOperation(
   } else if (command.kind === "benefit-delete") {
     if (!api.meta.features["benefits.delete"]) throw new Error("删除功能尚未就绪，请刷新后重试");
     const path = `/api/v1/benefits/${segment(command.id)}`;
-    const {data: rule} = await api.http.fresh(path);
+    const {data: rule} = await api.http.get(path);
     p.title = "删除福利规则";
     p.target = rule.reward.title;
     p.summary = "删除后停止后续发放，并从规则列表移除。已发放的奖励和领取记录保留。";
@@ -433,11 +440,13 @@ export async function prepareOperation(
     add(p.summary, `/api/v1/benefits/${segment(b.id)}/state`, {
       revision: b.revision,
       enabled: !b.enabled,
+      // 仅新建的规则重新启用时不能把现有账号/角色拉进来。
+      autoExistingCharacters: (b.audience || "all") !== "new",
       confirm: true,
     });
   } else if (command.kind === "task-control") {
     const path = `/api/v1/tasks/${segment(command.id)}`;
-    const { data: task } = await api.http.fresh(path);
+    const { data: task } = await api.http.get(path);
     p.target = task.reward.title;
     p.summary =
       command.action === "pause"
@@ -557,7 +566,7 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
       step.body.revision = created.revision;
     }
     if (step.refreshRead && !step.refreshed) {
-      const { data } = await api.http.fresh(step.refreshRead);
+      const { data } = await api.http.get(step.refreshRead);
       step.body.revision = data.revision;
       delete step.body.planToken;
       step.body.definitionRevision = data.definitionRevision || "";
@@ -604,7 +613,7 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
       await scheduleMail(api, step);
     } else if (step.kind === "task") {
       const taskPath = step.path.replace(/\/run$/, "");
-      let task = (await api.http.fresh(taskPath)).data;
+      let task = (await api.http.get(taskPath)).data;
       // Read the permanent task before resubmitting; a lost response must not create a new job.
       while (task.pending > 0 || (step.body.retry && task.failed > 0)) {
         step.body.revision = task.revision;
@@ -614,7 +623,7 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
         } catch (e) {
           if (!(e instanceof ApiError && e.status === 409)) throw e;
         }
-        const next = (await api.http.fresh(taskPath)).data;
+        const next = (await api.http.get(taskPath)).data;
         step.body.retry = false;
         if (next.schedule === "active" || next.schedule === "completed") {
           task = next;
@@ -644,7 +653,7 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
           e.status === 409 &&
           step.path.match(/\/benefits\/[^/]+\/state$/)
         ) {
-          const { data } = await api.http.fresh(
+          const { data } = await api.http.get(
             step.path.replace(/\/state$/, ""),
           );
           if (data.enabled !== step.body.enabled) throw e;
@@ -661,9 +670,9 @@ export async function executeOperation(api: ConsoleAPI, p: Pending) {
         if (!change.after) return [];
         const after = change.after, a = after.attributes || {};
         return [{ ...item, id:after.itemId, name:after.name, count:Number(after.count), bound:after.bound,
-          enhance:a.reinforce ?? item.enhance, amplify:a.amplifyType ?? item.amplify, amplifyLevel:a.amplifyType ? (a.reinforce ?? item.amplifyLevel) : item.amplifyLevel, forge:a.forging ?? item.forge,
+          enhance:a.reinforce ?? item.enhance, amplify:a.amplifyType ?? item.amplify, forge:a.forging ?? item.forge,
           version:item.version + 1,
-          remote: {...item.remote!, appliedRequestId:step.id, revision:change.revision, attributes:a, expiresAt:after.expiresAt, options:undefined} }];
+          remote: {...item.remote!, revision:change.revision, attributes:a, expiresAt:after.expiresAt, options:undefined} }];
       }) });
     }
     if (step.path.endsWith("/mailbox-operations")) {

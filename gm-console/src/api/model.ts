@@ -15,10 +15,8 @@ export type LiveData = {
     ids: string[];
     accountIds: string[];
     online?: string;
-    accountId?: string;
   };
   inventory: {
-    owner?: string;
     tab: string;
     next: Record<string, string>;
     pvf: string;
@@ -31,6 +29,8 @@ export type LiveData = {
   catalog: Item[];
   catalogNext: string;
   catalogQuery: string;
+  /** 当前筛选条件签名；变化时旧游标失效。 */
+  catalogFilterKey: string;
   catalogTotal: number;
   catalogLoading: boolean;
   jobs: { value: string; label: string }[];
@@ -106,6 +106,7 @@ export const emptyState = (): State => ({
     catalog: [],
     catalogNext: "",
     catalogQuery: "",
+    catalogFilterKey: "",
     catalogTotal: 0,
     catalogLoading: false,
     jobs: [],

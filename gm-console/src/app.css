@@ -717,6 +717,9 @@ td strong {
 .rarity-高级 {
   color: var(--accent) !important;
 }
+.rarity-普通 {
+  color: var(--text-3) !important;
+}
 [data-theme="light"] .rarity-神器 {
   color: #884a79 !important;
 }
@@ -1041,6 +1044,41 @@ td strong {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 收件人范围：手动选择 / 仅在线 / 全部角色 */
+.recipient-scope {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: var(--surface-input);
+}
+.recipient-scope button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.recipient-scope button:hover {
+  background: var(--hover-subtle);
+  color: var(--text-1);
+}
+.recipient-scope button.active {
+  background: var(--accent-soft);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.recipient-scope button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .recipient-strip {
   display: flex;
   align-items: center;
@@ -1089,6 +1127,7 @@ td strong {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
   padding: 14px 0;
   border-bottom: 1px solid var(--glass-border);
 }
@@ -1117,6 +1156,19 @@ td strong {
 }
 .attachment-list input {
   width: 82px;
+  font-size: 12px;
+}
+/* 装备附件的强化 / 增幅 / 锻造与「发全套」独占一行：
+   一行塞四个控件会挤成一团，这里让它换行并跟名称左对齐。 */
+.attachment-list .attachment-options {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-left: 31px;
+}
+.attachment-list .attachment-options select {
   font-size: 12px;
 }
 .recipient-names,
@@ -2011,6 +2063,41 @@ td strong {
     width: max-content;
   }
 }
+/* 魔法封印编辑：条数按钮一行、每行 属性/档位/区间 三段 */
+.seal-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.seal-state {
+  margin-left: auto;
+  font-weight: 400;
+}
+.seal-count {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 10px;
+  flex-wrap: wrap;
+}
+.seal-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 74px 78px;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.seal-row select,
+.seal-row input {
+  min-width: 0;
+  padding: 8px;
+}
+.seal-range {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2018,5 +2105,778 @@ td strong {
     scroll-behavior: auto !important;
     transition: none !important;
     animation: none !important;
+  }
+}
+
+/* ── 拍卖行假人 · 品类与定价 ─────────────────────────────────────────── */
+
+.catalog-panel {
+  padding: 16px 18px 14px;
+  margin-bottom: 12px;
+}
+
+/* 头部一行放完：标题 / 白名单开关 / 计数 / 生效数 / 操作。窄了自动折行。 */
+.catalog-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-bottom: 10px;
+}
+
+.catalog-head-title {
+  font-size: 15px;
+}
+
+.catalog-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.catalog-head-stats {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.catalog-head-meta {
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+
+.catalog-head-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.catalog-head-actions > button {
+  height: 32px;
+  white-space: nowrap;
+}
+
+/* 使用说明：默认折起来，只占一行，别再顶掉半屏表格。 */
+.catalog-help {
+  margin: 0 0 12px;
+}
+
+.catalog-help > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-12);
+  color: var(--text-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.catalog-help > summary::-webkit-details-marker {
+  display: none;
+}
+
+.catalog-help > summary::before {
+  content: "›";
+  display: inline-block;
+  transition: transform 150ms;
+}
+
+.catalog-help[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.catalog-help > p {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--hover-subtle);
+  font-size: var(--fs-12);
+  color: var(--text-3);
+  line-height: 1.75;
+}
+
+/* 左右两栏：左边分类树固定宽度，右边表格吃掉剩下的宽度。 */
+.catalog-body {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.catalog-side {
+  min-width: 0;
+}
+
+.catalog-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 只在窄屏出现的分类树折叠按钮。 */
+.catalog-side-toggle {
+  display: none;
+}
+
+.catalog-side-caret {
+  transition: transform 150ms;
+}
+
+/* ── 筛选区 ─────────────────────────────────────────────────────────── */
+
+.catalog-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalog-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 230px;
+  min-width: 150px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--text-3);
+}
+
+.catalog-search:focus-within {
+  border-color: var(--accent);
+}
+
+.catalog-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: var(--fs-12);
+  outline: none;
+}
+
+.catalog-search button {
+  display: flex;
+  color: var(--text-3);
+}
+
+.catalog-search button:hover {
+  color: var(--text-1);
+}
+
+.catalog-filters > button.secondary {
+  height: 32px;
+}
+
+.catalog-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+
+.catalog-scope em {
+  font-style: normal;
+  color: var(--text-3);
+}
+
+/* ── 稀有度下拉 ─────────────────────────────────────────────────────── */
+
+.rarity-select {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.rarity-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+}
+
+.rarity-select-trigger:hover {
+  border-color: var(--text-3);
+}
+
+.rarity-select-trigger.open {
+  border-color: var(--accent);
+}
+
+.rarity-select-prefix {
+  color: var(--text-3);
+}
+
+.rarity-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 42px;
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.rarity-select-value.rarity-普通,
+.rarity-select-value.rarity-高级,
+.rarity-select-value.rarity-稀有,
+.rarity-select-value.rarity-神器,
+.rarity-select-value.rarity-史诗,
+.rarity-select-value.rarity-勇者,
+.rarity-select-value.rarity-传说 {
+  font-weight: 600;
+}
+
+.rarity-select-total {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.rarity-select-caret {
+  color: var(--text-3);
+}
+
+/* 色点：颜色跟着父级的 rarity-* 走，菜单里和按钮上都是同一个色。 */
+.rarity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.rarity-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 200px;
+  max-height: 340px;
+  padding: 5px;
+  overflow: auto;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  box-shadow: 0 20px 44px -20px #000000cc, 0 2px 10px #00000055;
+}
+
+.rarity-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.rarity-menu > button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.rarity-menu > button[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.rarity-menu > button:disabled {
+  opacity: 0.35;
+}
+
+.rarity-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rarity-menu em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.rarity-menu-scan {
+  margin: 4px 2px 2px;
+  padding: 5px 7px;
+  border-top: 1px solid var(--glass-border);
+  font-size: 11px;
+  color: var(--accent);
+}
+
+/* ── 批量定价 ───────────────────────────────────────────────────────── */
+
+.catalog-bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalog-bulk-label {
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+
+.catalog-bulk > button.secondary {
+  height: 30px;
+}
+
+.catalog-input,
+.catalog-price {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: var(--text-1);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-input {
+  width: 118px;
+}
+
+.catalog-input:focus,
+.catalog-price:focus {
+  border-color: var(--accent);
+}
+
+.catalog-price {
+  width: 100%;
+  min-width: 76px;
+  text-align: right;
+}
+
+/* ── 表格 ───────────────────────────────────────────────────────────── */
+
+.catalog-table {
+  max-height: clamp(300px, 56vh, 720px);
+  overflow: auto;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+}
+
+.catalog-table table {
+  font-size: var(--fs-12);
+}
+
+.catalog-table th,
+.catalog-table td {
+  height: 40px;
+  padding: 6px 10px;
+}
+
+.catalog-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 34px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--glass-border);
+  font-weight: 600;
+}
+
+.catalog-table .num {
+  text-align: right;
+}
+
+.catalog-table .col-check {
+  width: 34px;
+  padding-right: 0;
+}
+
+.catalog-row-hint {
+  margin-left: 6px;
+  font-size: 11px;
+  font-style: normal;
+  color: var(--text-3);
+}
+
+/* 手机端的稀有度内联标签：桌面端有独立列，这里只在窄屏出现。 */
+.catalog-row-rarity {
+  display: none;
+  font-style: normal;
+}
+
+/* ── 翻页 ───────────────────────────────────────────────────────────── */
+
+.catalog-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.catalog-pager > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+}
+
+.catalog-pager-info {
+  font-size: var(--fs-12);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 分类树（沿用原样式，缩进与三态开关不动） ───────────────────────── */
+
+.catalog-category {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: var(--fs-13);
+  cursor: pointer;
+  user-select: none;
+}
+
+.catalog-category + .catalog-category {
+  margin-top: 2px;
+}
+
+.catalog-category > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-category:hover {
+  background: var(--hover);
+}
+
+.catalog-category.active {
+  background: var(--surface-2);
+  border-color: var(--border-2);
+  font-weight: 600;
+}
+
+.catalog-toggles {
+  display: flex;
+  gap: 8px;
+  font-size: var(--fs-12);
+  color: var(--text-3);
+}
+
+.catalog-toggles label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.catalog-toggles input {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+}
+
+tr.catalog-selected {
+  background: var(--accent-soft);
+}
+
+/* 分类树：可展开的多级目录，层级越深缩进越多（缩进由 inline style 给）。 */
+.catalog-tree-scroll {
+  max-height: clamp(260px, 50vh, 520px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.catalog-category > .catalog-twisty {
+  flex: 0 0 14px;
+  width: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.catalog-category > .catalog-twisty:hover {
+  color: var(--text-1);
+}
+
+/* 三态开关：虚线淡色=继承，实心绿=开，实心红=关。 */
+.catalog-tri {
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-2);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.catalog-tri.inherit {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
+.catalog-tri.on {
+  border-color: transparent;
+  background: var(--success-soft);
+  color: var(--success);
+  font-weight: 600;
+}
+
+.catalog-tri.off {
+  border-color: transparent;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.catalog-tri:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.catalog-legend {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.catalog-legend .catalog-tri {
+  pointer-events: none;
+}
+
+/* 品类树顶部的关键词过滤：树可能上百个节点，靠滚动找太慢。 */
+.catalog-tree-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--text-3);
+}
+
+.catalog-tree-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-size: var(--fs-12);
+  outline: none;
+}
+
+.catalog-tree-empty {
+  margin: 10px 6px;
+  font-size: var(--fs-12);
+}
+
+.catalog-scan {
+  font-size: var(--fs-12);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-scan.is-error {
+  color: var(--danger);
+}
+
+/* ── 自适应 ─────────────────────────────────────────────────────────── */
+
+/* 窗口不够宽时先收窄左栏，再藏掉不太关键的参考单价列。 */
+@media (max-width: 1180px) {
+  .catalog-body {
+    grid-template-columns: 232px minmax(0, 1fr);
+  }
+
+  .catalog-table .col-ref {
+    display: none;
+  }
+}
+
+/* 平板竖屏 / 手机：分类树折起来，表单和表格各占整行。 */
+@media (max-width: 900px) {
+  .catalog-panel {
+    padding: 14px 12px 12px;
+  }
+
+  .catalog-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .catalog-side-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 36px;
+    margin-bottom: 10px;
+    padding: 0 10px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-md);
+    background: var(--surface-input);
+    color: var(--text-2);
+    font-size: var(--fs-12);
+  }
+
+  .catalog-side-toggle > span {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .catalog-side-toggle .catalog-side-caret.open {
+    transform: rotate(180deg);
+  }
+
+  .catalog-side {
+    display: none;
+  }
+
+  .catalog-side.open {
+    display: block;
+    margin-bottom: 4px;
+  }
+
+  .catalog-tree-scroll {
+    max-height: 240px;
+  }
+
+  .catalog-head {
+    gap: 8px 12px;
+  }
+
+  .catalog-table {
+    max-height: 60vh;
+  }
+}
+
+/* 手机：能省的列全省掉，价格输入压窄，翻页贴满宽度。 */
+@media (max-width: 640px) {
+  .catalog-panel {
+    padding: 12px 10px;
+  }
+
+  .catalog-head-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .catalog-head-actions > button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .catalog-head-meta {
+    order: 6;
+    width: 100%;
+  }
+
+  .catalog-search {
+    flex: 1 1 120px;
+  }
+
+  .catalog-scope {
+    order: 5;
+    width: 100%;
+  }
+
+  .catalog-table .col-id,
+  .catalog-table .col-level,
+  .catalog-table .col-rarity {
+    display: none;
+  }
+
+  .catalog-table th,
+  .catalog-table td {
+    padding: 6px 7px;
+  }
+
+  .catalog-table .col-name {
+    min-width: 96px;
+    white-space: normal;
+    line-height: 1.35;
+  }
+
+  .catalog-name {
+    display: block;
+  }
+
+  .catalog-row-hint {
+    display: block;
+    margin-left: 0;
+  }
+
+  .catalog-row-rarity {
+    display: inline;
+    margin-right: 6px;
+    font-weight: 600;
+  }
+
+  /* 手机上分类路径太长会撑成三行，选中分类时本来就已知，先藏起来。 */
+  .catalog-row-cat {
+    display: none;
+  }
+
+  .catalog-price {
+    min-width: 64px;
+  }
+
+  .catalog-input {
+    width: 96px;
+  }
+
+  .catalog-pager {
+    justify-content: space-between;
+  }
+
+  .catalog-pager-info {
+    font-size: 11px;
+  }
+
+  .rarity-select-prefix {
+    display: none;
+  }
+
+  .rarity-menu {
+    min-width: 168px;
   }
 }

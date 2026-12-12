@@ -181,11 +181,11 @@ func (s *Server) v1InventoryMutator(at time.Time, nonce string) adminops.Invento
 				return repository.ItemStack{}, errors.New("数量超出该容器的物品上限")
 			}
 		}
-		legacy := &itemcfgOptionsRequest{QualityMode: options.QualityMode, UpgradeLevel: options.UpgradeLevel, AmplifyType: options.AmplifyType, ForgingLevel: options.ForgingLevel, AvatarOptionValue: options.AvatarOptionValue, ExpirationDays: options.ExpirationDays}
-		if v.Container == "shared" && (legacy.QualityMode != nil || legacy.UpgradeLevel != nil || legacy.AmplifyType != nil || legacy.ForgingLevel != nil || legacy.AvatarOptionValue != nil || legacy.ExpirationDays != nil) {
+		legacy := &itemcfgOptionsRequest{QualityMode: options.QualityMode, UpgradeLevel: options.UpgradeLevel, AmplifyType: options.AmplifyType, AmplifyValue: options.AmplifyValue, ForceAmplify: options.ForceAmplify, ForgingLevel: options.ForgingLevel, AvatarOptionValue: options.AvatarOptionValue, ExpirationDays: options.ExpirationDays, Seal: itemcfgSealFromOptions(options.Seal)}
+		if v.Container == "shared" && (legacy.QualityMode != nil || legacy.UpgradeLevel != nil || legacy.AmplifyType != nil || legacy.ForgingLevel != nil || legacy.AvatarOptionValue != nil || legacy.ExpirationDays != nil || legacy.Seal != nil) {
 			return repository.ItemStack{}, errors.New("账号晶块与灵魂仅支持修改数量")
 		}
-		if legacy.QualityMode == nil && legacy.UpgradeLevel == nil && legacy.AmplifyType == nil && legacy.ForgingLevel == nil && legacy.AvatarOptionValue == nil && legacy.ExpirationDays == nil {
+		if legacy.QualityMode == nil && legacy.UpgradeLevel == nil && legacy.AmplifyType == nil && legacy.ForgingLevel == nil && legacy.AvatarOptionValue == nil && legacy.ExpirationDays == nil && legacy.Seal == nil {
 			if options.Count == nil {
 				return repository.ItemStack{}, errors.New("请选择需要修改的属性")
 			}
@@ -377,7 +377,7 @@ func (s *Server) v1InventoryOperationResult(w http.ResponseWriter, r *http.Reque
 	case errors.Is(e, adminops.ErrInventoryContainer):
 		message = "该容器需要专用管理操作"
 	case errors.Is(e, adminops.ErrInventorySlot):
-		status, code, message = 409, "slot_conflict", "所选位置已没有原物品，请刷新"
+		status, code, message = 409, "slot_conflict", "该位置已没有原物品（可能刚被移动、穿脱或交易），请刷新背包后重试"
 	default:
 		var position *adminops.InventoryOperationError
 		if !errors.As(e, &position) {
@@ -467,4 +467,16 @@ func (s *Server) v1InventoryOperationLog(w http.ResponseWriter, r *http.Request)
 		items = append(items, receipt)
 	}
 	v1Reply(w, r, 200, v1Envelope{Data: items, Page: &page})
+}
+
+// itemcfgSealFromOptions 把 adminops 层的 seal 请求转成 itemcfg 的形态。
+func itemcfgSealFromOptions(in *adminops.InventorySeal) *itemcfgSealRequest {
+	if in == nil {
+		return nil
+	}
+	out := &itemcfgSealRequest{Count: in.Count}
+	for _, o := range in.Options {
+		out.Options = append(out.Options, itemcfgSealOption{Type: o.Type, Grade: o.Grade, Value: o.Value})
+	}
+	return out
 }

@@ -60,6 +60,14 @@ func (s *Server) v1Routes() http.Handler {
 	s.v1OperationRoutes(mux, writes)
 	mux.HandleFunc("GET /api/v1/settings/system", s.v1SystemSettings)
 	writes.HandleFunc("POST /api/v1/settings/system", s.v1SystemSettings)
+	// 拍卖行假人市场：参数与特殊名录分别读写，各自带版本号做冲突检测。
+	mux.HandleFunc("GET /api/v1/server/auction-bot", s.v1ServerAuctionBot)
+	mux.HandleFunc("GET /api/v1/server/auction-bot/specials", s.v1ServerAuctionBotSpecials)
+	writes.HandleFunc("POST /api/v1/server/auction-bot", s.v1ServerAuctionBotSave)
+	writes.HandleFunc("POST /api/v1/server/auction-bot/specials", s.v1ServerAuctionBotSpecialsSave)
+	// 品类与定价：左侧大类开关 + 逐个物品的卖价/收购价，独立版本号。
+	mux.HandleFunc("GET /api/v1/server/auction-bot/catalog", s.v1ServerAuctionBotCatalog)
+	writes.HandleFunc("POST /api/v1/server/auction-bot/catalog", s.v1ServerAuctionBotCatalogSave)
 	mux.HandleFunc("GET /api/v1/characters/{characterId}/rename-operations", s.v1RenameLog)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/rename-operations/preview", s.v1RenameOperation)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/rename-operations", s.v1RenameOperation)
@@ -68,10 +76,16 @@ func (s *Server) v1Routes() http.Handler {
 	writes.HandleFunc("POST /api/v1/accounts/{accountId}/adventure-rename-operations/preview", s.v1AdventureRenameOperation)
 	writes.HandleFunc("POST /api/v1/accounts/{accountId}/adventure-rename-operations", s.v1AdventureRenameOperation)
 	mux.HandleFunc("GET /api/v1/characters/{characterId}/inventory/{container}/{slot}/options", s.v1InventoryOptions)
+	// 魔法封印（随机属性）直接编辑：读当前三条 + 候选面；open=一键三条 / apply=按选择写入。
+	mux.HandleFunc("GET /api/v1/characters/{characterId}/random-option", s.v1RandomOption)
+	writes.HandleFunc("POST /api/v1/characters/{characterId}/random-option", s.v1RandomOptionApply)
 	mux.HandleFunc("GET /api/v1/characters/{characterId}/inventory-operations", s.v1InventoryOperationLog)
 	mux.HandleFunc("GET /api/v1/accounts/{accountId}/inventory-operations", s.v1InventoryOperationLog)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/inventory-operations/preview", s.v1InventoryOperation)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/inventory-operations", s.v1InventoryOperation)
+	mux.HandleFunc("GET /api/v1/magic-seal/catalog", s.v1MagicSealCatalog)
+	mux.HandleFunc("GET /api/v1/characters/{characterId}/magic-seal/{container}/{slot}", s.v1MagicSealStateV2)
+	writes.HandleFunc("POST /api/v1/characters/{characterId}/magic-seal-operations", s.v1MagicSealOperationV2)
 	mux.HandleFunc("GET /api/v1/characters/{characterId}/quest-operations", s.v1QuestOperationLog)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/quest-operations/preview", s.v1QuestOperation)
 	writes.HandleFunc("POST /api/v1/characters/{characterId}/quest-operations", s.v1QuestOperation)
@@ -110,7 +124,6 @@ func (s *Server) v1Routes() http.Handler {
 	writes.HandleFunc("POST /api/v1/accounts/{accountId}/currency-adjustments", s.v1AdjustCurrency)
 	mux.HandleFunc("GET /api/v1/capabilities", s.v1Capabilities)
 	mux.HandleFunc("GET /api/v1/presence", s.v1Presence)
-	mux.HandleFunc("GET /api/v1/query-generation", s.v1QueryGeneration)
 	mux.HandleFunc("GET /api/v1/dashboard", s.v1Dashboard)
 	mux.HandleFunc("GET /api/v1/accounts", s.v1Accounts)
 	mux.HandleFunc("GET /api/v1/accounts/{accountId}", s.v1Account)
@@ -142,10 +155,19 @@ func (s *Server) v1Routes() http.Handler {
 	writes.HandleFunc("POST /api/v1/activities", s.v1SaveActivities)
 	mux.HandleFunc("GET /api/v1/settings/pvf", s.v1PVFMode)
 	writes.HandleFunc("POST /api/v1/settings/pvf", s.v1PVFMode)
+	mux.HandleFunc("GET /api/v1/pvf/abyss-rarity", s.v1PVFAbyssRarity)
 	mux.HandleFunc("GET /api/v1/quests", s.v1Quests)
 	mux.HandleFunc("GET /api/v1/quests/{questId}", s.v1QuestDetail)
 	mux.HandleFunc("GET /api/v1/items", s.v1Items)
 	mux.HandleFunc("GET /api/v1/items/{itemId}", s.v1ItemDetail)
+	mux.HandleFunc("GET /api/v1/hot-update", s.v1HotUpdateList)
+	writes.HandleFunc("POST /api/v1/hot-update/sell", s.v1HotUpdateSellSet)
+	writes.HandleFunc("POST /api/v1/hot-update/upgrade", s.v1HotUpdateUpgradeSet)
+	writes.HandleFunc("POST /api/v1/hot-update/epic-rate", s.v1HotUpdateEpicSet)
+	writes.HandleFunc("POST /api/v1/hot-update/abyss-rarity", s.v1HotUpdateAbyssRaritySet)
+	writes.HandleFunc("POST /api/v1/hot-update/magic-box", s.v1HotUpdateMagicBoxSet)
+	mux.HandleFunc("GET /api/v1/hot-update/gold-consign-buyback", s.v1GoldConsignBuybackGet)
+	writes.HandleFunc("POST /api/v1/hot-update/gold-consign-buyback", s.v1GoldConsignBuybackSet)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { v1Fail(w, r, 404, "not_found", "接口不存在", false) })
 	return diagnostics.Wrap("gm-api", s.cfg.Logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := diagnostics.RequestID(r.Context())
@@ -190,22 +212,23 @@ func (s *Server) v1Routes() http.Handler {
 			v1Fail(w, r, 405, "method_not_allowed", "此接口不支持该请求方法", false)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), v1ReadTimeout(pattern, r.URL.Path))
+		readTimeout := 3 * time.Second
+		if pattern == "GET /api/v1/characters/{characterId}/profession" {
+			readTimeout = 8 * time.Second
+		}
+		if pattern == "GET /api/v1/pvf/abyss-rarity" {
+			readTimeout = 8 * time.Second
+		}
+		// 拍卖行品类候选集第一次打开时按整份 PVF 现算（约两万件物品逐件跑
+		// 可交易/封装/商店价判定再下钻分类树）。有玩家在线时冷算要几十秒，
+		// 3 秒预算必然 503，这一条单独放宽。
+		if pattern == "GET /api/v1/server/auction-bot/catalog" {
+			readTimeout = 60 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))
-}
-
-func v1ReadTimeout(pattern, path string) time.Duration {
-	if pattern == "GET /api/v1/characters/{characterId}/profession" {
-		return 8 * time.Second
-	}
-	// Statistics aggregate history across shards. The outer request must allow
-	// the same budget as the local query; WithTimeout preserves caller limits.
-	if pattern == "GET /api/v1/anti-cheat/{resource}" && (path == "/api/v1/anti-cheat/clears" || path == "/api/v1/anti-cheat/account-stats") {
-		return moderationStatsReadTimeout
-	}
-	return 3 * time.Second
 }
 
 type v1Query struct {
@@ -333,7 +356,6 @@ func (s *Server) v1Capabilities(w http.ResponseWriter, r *http.Request) {
 	features := map[string]bool{"accounts.read": s.db != nil && err == nil, "characters.read": err == nil, "items.read": items, "mail.write": writable, "benefits.write": writable, "tasks.read": s.deps.Benefits != nil, "bans.write": false, "dungeonRuns.read": false}
 	_, currency := group.Account.(repository.AccountManagementUnitOfWork)
 	features["system.settings"] = available && group.Settings != nil
-	features["query.cacheGeneration"] = s.v1PVFChecksum() != ""
 	features["currency.read"] = available && group.Account != nil
 	features["currency.write"] = available && currency
 	features["premium.read"] = available && group.Account != nil
@@ -380,6 +402,8 @@ func (s *Server) v1Capabilities(w http.ResponseWriter, r *http.Request) {
 	features["quests.read"] = available && resources && questErr == nil
 	features["activities.read"] = s.deps.Runtime != nil || s.deps.Activities != nil
 	features["activities.write"] = features["activities.read"]
+	features["hot-update.read"] = s.deps.Runtime != nil
+	features["hot-update.write"] = s.deps.Runtime != nil
 	features["benefits.delete"] = s.deps.Benefits != nil
 	features["accounts.password-reset"] = s.deps.Runtime != nil
 	features["qqBinding.read"] = s.deps.Runtime != nil
@@ -394,12 +418,4 @@ func (s *Server) v1Capabilities(w http.ResponseWriter, r *http.Request) {
 	features["inventory.account.write"] = available && accountInventoryWrites && items && s.deps.Runtime != nil
 	features["quests.write"] = available && questWrites && questErr == nil && s.deps.Runtime != nil
 	v1Reply(w, r, 200, v1Envelope{Data: map[string]any{"apiVersion": "1", "features": features, "csrfToken": s.v1CSRF(r), "benefitScopes": []string{"account", "character"}, "legacyBenefitsScopes": []string{"account", "character"}, "itemIndexReady": items, "maxPageSize": 100, "mailBatchSize": 10}})
-}
-
-func (s *Server) v1QueryGeneration(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		v1Fail(w, r, 400, "invalid_query", "此接口不接受查询参数", false)
-		return
-	}
-	v1Reply(w, r, 200, v1Envelope{Data: map[string]string{"pvfChecksum": s.v1PVFChecksum()}})
 }

@@ -25,6 +25,9 @@ func NewManaged(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		// Directory/character queries remain available while assets are prepared.
 		s.cfg.Logger("management-item-index-unavailable")
 	}
+	// The management listener owns the long-running GM workers; Start is only
+	// used by the standalone service, so kick the buyback loop here as well.
+	go s.runGoldConsignBuyback(ctx)
 	return s, nil
 }
 

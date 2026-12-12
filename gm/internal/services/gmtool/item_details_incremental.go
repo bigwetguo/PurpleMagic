@@ -12,7 +12,7 @@ package gmtool
 // Strategy:
 //  1. Diff old PVF vs new PVF structurally to get the changed path set.
 //  2. Load the previous index and copy every record whose item document does
-//     not depend on any changed path.
+//     not depend on any changed path (checksum re-stamp runs in parallel).
 //  3. Re-project only the remaining entries, in parallel.
 //  4. Reassemble a fresh index under the new checksum.
 //
@@ -94,7 +94,8 @@ func BuildItemDetailsIncremental(
 	s := &Server{cfg: Config{Logger: log}, deps: Deps{PVF: func() (dnfpvf.Source, error) { return source, nil }}, pvf: newPVFCache()}
 	ix := newItemIndex(summaryPath, s, log)
 	s.items = ix
-	ix.start(ctx)
+	// 缓存换代时按变更清单增量重建物品清单，而不是全量串行重解析。
+	ix.startIncremental(ctx, changedSet)
 	if !ix.isReady() {
 		return report, ix.failure()
 	}
@@ -109,32 +110,69 @@ func BuildItemDetailsIncremental(
 	}
 	slots := make([]slot, len(entries))
 	toBuild := make([]int, 0, len(entries))
+	reuseIdx := make([]int, 0, len(entries))
 	for i, entry := range entries {
 		docPath := normalizePVFPath(entry.documentPath())
 		old, ok := prev.byID[entry.ID]
 		if ok && !pathAffected(docPath, changedSet) && old.valid {
-			// The cached payload still carries the previous generation checksum
-			// and readers reject a mismatch, so re-stamp just that one field.
-			stamped, e := restampChecksum(old.raw, checksum)
-			if e == nil {
-				slots[i] = slot{raw: stamped, reuse: true, id: entry.ID}
-				continue
-			}
+			// Payload still needs a checksum re-stamp before it can be
+			// copied; that work runs in parallel below.
+			reuseIdx = append(reuseIdx, i)
+			slots[i].id = entry.ID
+			continue
 		}
 		slots[i] = slot{rebuild: true, id: entry.ID}
 		toBuild = append(toBuild, i)
 	}
-	log("incremental rebuild: plan", "reuse", len(entries)-len(toBuild), "rebuild", len(toBuild))
+	log("incremental rebuild: plan", "reuse", len(reuseIdx), "rebuild", len(toBuild))
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 32 {
+		workers = 32
+	}
+
+	// Re-stamp the reused payloads in parallel: each one is a zlib
+	// decompress / textual patch / recompress cycle, pure CPU work on
+	// independent records, so results are byte-identical to serial.
+	if len(reuseIdx) > 0 {
+		jobCh := make(chan int, workers*2)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobCh {
+					if ctx.Err() != nil {
+						continue
+					}
+					entry := entries[i]
+					stamped, e := restampChecksum(prev.byID[entry.ID].raw, checksum)
+					if e != nil {
+						// Unreadable cached payload: fall back to a
+						// full re-projection instead of dropping data.
+						mu.Lock()
+						slots[i] = slot{rebuild: true, id: entry.ID}
+						toBuild = append(toBuild, i)
+						mu.Unlock()
+						continue
+					}
+					slots[i] = slot{raw: stamped, reuse: true, id: entry.ID}
+				}
+			}()
+		}
+		for _, i := range reuseIdx {
+			jobCh <- i
+		}
+		close(jobCh)
+		wg.Wait()
+	}
 
 	// Re-project the changed subset in parallel.
 	if len(toBuild) > 0 {
-		workers := runtime.GOMAXPROCS(0)
-		if workers < 2 {
-			workers = 2
-		}
-		if workers > 32 {
-			workers = 32
-		}
 		jobCh := make(chan int, workers*2)
 		var wg sync.WaitGroup
 		var firstErr error
@@ -278,25 +316,29 @@ func BuildItemDetailsIncremental(
 	return report, nil
 }
 
+type prevRecord struct {
+	raw   []byte
+	valid bool
+}
+
 type detailIndexOld struct {
 	records []byte
-	byID    map[uint32]struct {
-		raw   []byte
-		valid bool
-	}
+	byID    map[uint32]prevRecord
 }
 
 // loadDetailIndexRecords reads every payload out of a previous generation.
+// The whole file is read once and every payload is sliced out of that buffer,
+// avoiding one ReadAt syscall and one copy per record (~155k of each on a
+// full-size index).
 func loadDetailIndexRecords(path string) (*detailIndexOld, error) {
-	f, err := os.Open(path)
+	buf, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	header := make([]byte, detailHeaderSize)
-	if _, err = f.ReadAt(header, 0); err != nil {
-		return nil, err
+	if len(buf) < detailHeaderSize {
+		return nil, errors.New("previous index truncated")
 	}
+	header := buf[:detailHeaderSize]
 	if string(header[:8]) != detailIndexMagic {
 		return nil, errors.New("previous index has a different magic")
 	}
@@ -305,42 +347,26 @@ func loadDetailIndexRecords(path string) (*detailIndexOld, error) {
 	if count > 10_000_000 {
 		return nil, errors.New("previous index record count out of range")
 	}
-	records := make([]byte, count*detailRecordSize)
-	if _, err = f.ReadAt(records, int64(indexOffset)); err != nil {
-		return nil, err
+	total := indexOffset + count*detailRecordSize
+	if total < detailHeaderSize || total > uint64(len(buf)) {
+		return nil, errors.New("previous index size mismatch")
 	}
-	out := &detailIndexOld{records: records}
-	out.byID = make(map[uint32]struct {
-		raw   []byte
-		valid bool
-	}, count)
-	var rec [detailRecordSize]byte
+	out := &detailIndexOld{records: buf[indexOffset:total:total]}
+	out.byID = make(map[uint32]prevRecord, count)
 	for i := uint64(0); i < count; i++ {
-		copy(rec[:], records[i*detailRecordSize:(i+1)*detailRecordSize])
+		rec := out.records[i*detailRecordSize : (i+1)*detailRecordSize]
 		id := binary.LittleEndian.Uint32(rec[:4])
 		length := binary.LittleEndian.Uint32(rec[4:8])
 		off := binary.LittleEndian.Uint64(rec[8:16])
 		if length == 0 || length > maxItemDetailBytes || off < detailHeaderSize || off+uint64(length) > indexOffset {
-			out.byID[id] = struct {
-				raw   []byte
-				valid bool
-			}{}
+			out.byID[id] = prevRecord{}
 			continue
 		}
-		raw := make([]byte, length)
-		if _, err = f.ReadAt(raw, int64(off)); err != nil {
-			out.byID[id] = struct {
-				raw   []byte
-				valid bool
-			}{}
-			continue
-		}
+		end := off + uint64(length)
+		raw := buf[off:end:end]
 		sum := sha256.Sum256(raw)
 		valid := string(sum[:]) == string(rec[16:])
-		out.byID[id] = struct {
-			raw   []byte
-			valid bool
-		}{raw: raw, valid: valid}
+		out.byID[id] = prevRecord{raw: raw, valid: valid}
 	}
 	return out, nil
 }
@@ -403,6 +429,13 @@ func restampChecksum(raw []byte, checksum string) ([]byte, error) {
 	patched, changed := replaceChecksumText(decoded, checksum)
 	if !changed {
 		return nil, errors.New("cached item detail has no pvfChecksum field")
+	}
+	if bytes.Equal(patched, decoded) {
+		// Payload already carries the target checksum; the compressed
+		// bytes are valid as-is and recompression is skipped.
+		out := make([]byte, len(raw))
+		copy(out, raw)
+		return out, nil
 	}
 	var buf bytes.Buffer
 	encoder, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)

@@ -1,12 +1,25 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, Fragment } from "react";
 import { useLive } from "../api/context";
+import { segment } from "../api/http";
 import { ItemPicker } from "../ItemPicker";
 import type { CatalogItem } from "../item-picker";
-import { itemExpirationLabel } from "../item-expiration";
 import { LoadMore, TaskDetail } from "../api/controls";
-import { Gift, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { Gift, Minus, Pause, Play, Plus, Search, Trash2 } from "lucide-react";
 import { Field, CheckBox, Pill, number, type PageProps } from "../ui";
 import { BenefitReconciliation } from "../api/BenefitReconciliation";
+import type { BenefitAudience } from "../domain";
+
+type RewardKind = "gold" | "cera" | "item";
+type RewardRow = { key: string; kind: RewardKind; itemId: string; name: string; count: number };
+
+let rowSeed = 0;
+const nextKey = () => `reward-${++rowSeed}`;
+
+const audienceLabel: Record<BenefitAudience, string> = {
+  all: "现有及新建账号/角色",
+  existing: "仅现有账号/角色",
+  new: "仅新建账号/角色",
+};
 
 export function BenefitsPage({ state, request }: PageProps) {
   const live = useLive();
@@ -18,21 +31,77 @@ export function BenefitsPage({ state, request }: PageProps) {
   }, [live]);
   const [create, setCreate] = useState(false),
     [name, setName] = useState("冒险启程福利"),
-    [benefitGold, setBenefitGold] = useState(2000000),
-    [enabled, setEnabled] = useState(true),
-    [future, setFuture] = useState(true);
-  const [rewardKind, setRewardKind] = useState<"gold" | "cera" | "item">("gold");
-  const [benefitCera, setBenefitCera] = useState(1000);
+    [enabled, setEnabled] = useState(true);
+  const [audience, setAudience] = useState<BenefitAudience>("all");
   const [grantScope, setGrantScope] = useState<"character" | "account">("character");
-  const [itemId, setItemId] = useState("");
-  const [itemCount, setItemCount] = useState(1);
-  const [selectedItem, setSelectedItem] = useState<CatalogItem>();
+  const [rows, setRows] = useState<RewardRow[]>(() => [
+    { key: nextKey(), kind: "gold", itemId: "", name: "", count: 2000000 },
+  ]);
+  const [pickingKey, setPickingKey] = useState("");
+
+  const goldRow = rows.find((r) => r.kind === "gold");
+  const ceraRow = rows.find((r) => r.kind === "cera");
+  const itemRows = rows.filter((r) => r.kind === "item");
+  const hasCera = !!ceraRow;
+  const scope = hasCera ? "account" : grantScope;
+
+  useEffect(() => {
+    if (hasCera) setGrantScope("account");
+  }, [hasCera]);
+
+  const addRow = (kind: RewardKind) => {
+    if (kind !== "item" && rows.some((r) => r.kind === kind)) return;
+    if (kind === "item" && itemRows.length >= 5) return;
+    const row: RewardRow = {
+      key: nextKey(),
+      kind,
+      itemId: "",
+      name: "",
+      count: kind === "gold" ? 2000000 : kind === "cera" ? 1000 : 1,
+    };
+    setRows((prev) => [...prev, row]);
+    if (kind === "item") setPickingKey(row.key);
+  };
+  const patchRow = (key: string, patch: Partial<RewardRow>) =>
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const removeRow = (key: string) => {
+    setRows((prev) => prev.filter((r) => r.key !== key));
+    if (pickingKey === key) setPickingKey("");
+  };
+  const badItem = itemRows.find((r) => !/^[1-9]\d*$/.test(r.itemId.trim()));
+
+  /** 手输 ID 时顺手核对一次名称，省掉「先点选择再搜」这一步；失败就保持「未核对」。 */
+  const resolveName = async (key: string, itemId: string) => {
+    const id = itemId.trim();
+    if (!live || !/^[1-9]\d*$/.test(id)) return;
+    try {
+      const { data } = await live.http.get(`/api/v1/items/${segment(id)}/grant-options`);
+      if (!data?.name) return;
+      setRows((prev) => prev.map((r) => (r.key === key && r.itemId.trim() === id && !r.name ? { ...r, name: data.name } : r)));
+    } catch {
+      // 目录里查不到就等提交时的权威核对，不打断填写。
+    }
+  };
+
+  const submit = () => {
+    request({
+      kind: "benefit-create",
+      name,
+      gold: rows.filter((r) => r.kind === "gold").reduce((sum, r) => sum + Number(r.count || 0), 0),
+      cera: rows.filter((r) => r.kind === "cera").reduce((sum, r) => sum + Number(r.count || 0), 0),
+      items: itemRows.map((r) => ({ id: r.itemId.trim(), name: r.name, count: Number(r.count || 0) })),
+      grantScope: scope,
+      audience,
+      enabled,
+    });
+  };
+
   return <div className="motion-section">
         <>
           <div className="workspace-intro">
             <div>
-              <h2>福利规则</h2>
-              <p>启用后自动发放，按规则保留领取记录</p>
+              <h2>福利</h2>
+              <p>金币、点券和多种道具可以放在同一条规则里，按规则自动发放并保留领取记录</p>
             </div>
             <button className="primary" onClick={() => setCreate(!create)}>
               <Plus size={16} />
@@ -41,25 +110,12 @@ export function BenefitsPage({ state, request }: PageProps) {
           </div>
           <BenefitReconciliation />
           {create && (
-            <div className={`benefit-create-layout ${rewardKind === "item" ? "with-item-picker" : ""}`}>
+            <div className="benefit-create-layout">
             <form
               className="glass content-panel benefit-create"
               onSubmit={(e) => {
                 e.preventDefault();
-                request({
-                  kind: "benefit-create",
-                  name,
-                  gold: benefitGold,
-                  rewardKind,
-                  cera: benefitCera,
-                  grantScope,
-                  item: rewardKind === "item" ? {
-                    id: itemId.trim(), name: selectedItem?.id === itemId.trim() ? selectedItem.name : itemId.trim(),
-                    count: itemCount, enhance: 0, amplify: 0, amplifyLevel: 0, forge: 0,
-                  } : undefined,
-                  enabled,
-                  scope: future ? "future" : "existing",
-                });
+                submit();
               }}
             >
               <div className="field-grid">
@@ -70,52 +126,100 @@ export function BenefitsPage({ state, request }: PageProps) {
                     onChange={(e) => setName(e.target.value)}
                   />
                 </Field>
-                <Field label="奖励类型">
-                  <select aria-label="奖励类型" value={rewardKind} onChange={(e) => setRewardKind(e.target.value as typeof rewardKind)}>
-                    <option value="gold">金币</option>
-                    <option value="cera">点券</option>
-                    <option value="item">指定道具</option>
-                  </select>
-                </Field>
                 <Field label="领取次数">
-                  <select aria-label="领取次数" value={rewardKind === "cera" ? "account" : grantScope}
-                    disabled={rewardKind === "cera"} onChange={(e) => setGrantScope(e.target.value as typeof grantScope)}>
+                  <select aria-label="领取次数" value={scope}
+                    disabled={hasCera} onChange={(e) => setGrantScope(e.target.value as typeof grantScope)}>
                     <option value="character">每角色一次</option>
                     <option value="account">每账号一次</option>
                   </select>
                 </Field>
-                {rewardKind !== "item" && <Field label={rewardKind === "cera" ? "每个账号获得点券" : "每次发放金币"}>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    max="2147483647"
-                    step="1"
-                    value={rewardKind === "cera" ? benefitCera : benefitGold}
-                    onChange={(e) => (rewardKind === "cera" ? setBenefitCera : setBenefitGold)(Number(e.target.value))}
-                  />
-                </Field>}
-                {rewardKind === "item" && <>
-                  <Field label="物品 ID">
-                    <input required inputMode="numeric" pattern="[1-9][0-9]*" value={itemId} onChange={(e) => { setItemId(e.target.value); setSelectedItem(undefined); }} />
-                  </Field>
-                  <Field label="每次发放数量">
-                    <input required type="number" min="1" max="2147483647" step="1" value={itemCount} onChange={(e) => setItemCount(Number(e.target.value))} />
-                  </Field>
-                </>}
+                <Field label="发放对象" hint="仅新建：规则创建前已存在的账号和角色不再补发">
+                  <select aria-label="发放对象" value={audience} onChange={(e) => setAudience(e.target.value as BenefitAudience)}>
+                    <option value="all">全部（现有 + 新建）</option>
+                    <option value="existing">仅现有账号与角色</option>
+                    <option value="new">仅新建账号与角色</option>
+                  </select>
+                </Field>
               </div>
-              {rewardKind === "item" && selectedItem && <div className="selected-reward"><strong>{selectedItem.name}</strong><small>ID {selectedItem.id} · {itemExpirationLabel(selectedItem.expiration)}</small></div>}
-              {rewardKind === "cera" && <p className="muted benefit-reward-hint">点券直接存入账号，所有角色共享；收件角色收到到账通知。每账号仅发放一次。</p>}
-              {rewardKind === "item" && <p className="muted benefit-reward-hint">道具通过邮件发放，装备每封数量为 1。每条规则发放一种道具。</p>}
+
+              <div className="reward-editor">
+                <div className="reward-editor-head">
+                  <strong>奖励内容</strong>
+                  <small>金币、点券、道具可同时发放，每项单独设置数量</small>
+                </div>
+                {rows.map((row) => (
+                  <Fragment key={row.key}>
+                  <div className="reward-row">
+                    <span className={`reward-kind reward-kind-${row.kind}`}>
+                      {row.kind === "gold" ? "金币" : row.kind === "cera" ? "点券" : "道具"}
+                    </span>
+                    {row.kind === "item" ? (
+                      <div className="reward-item">
+                        <input
+                          inputMode="numeric"
+                          pattern="[1-9][0-9]*"
+                          placeholder="物品 ID"
+                          value={row.itemId}
+                          onChange={(e) => patchRow(row.key, { itemId: e.target.value, name: "" })}
+                          onBlur={(e) => void resolveName(row.key, e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className={`secondary reward-pick${pickingKey === row.key ? " is-open" : ""}`}
+                          onClick={() => setPickingKey(pickingKey === row.key ? "" : row.key)}
+                        >
+                          <Search size={14} />
+                          {pickingKey === row.key ? "收起" : row.itemId ? "换一个" : "搜索"}
+                        </button>
+                        <small className={row.name ? "cell-meta" : "cell-meta muted"}>
+                          {row.name || (row.itemId ? "未核对" : "未选择物品")}
+                        </small>
+                      </div>
+                    ) : (
+                      <span className="reward-unit">{row.kind === "gold" ? "每份发放" : "每账号存入"}</span>
+                    )}
+                    <input
+                      className="reward-count"
+                      type="number"
+                      required
+                      min="1"
+                      max="2147483647"
+                      step="1"
+                      value={row.count}
+                      onChange={(e) => patchRow(row.key, { count: Number(e.target.value) })}
+                    />
+                    <button type="button" className="icon-button reward-remove" aria-label="移除这项奖励" onClick={() => removeRow(row.key)}>
+                      <Minus size={14} />
+                    </button>
+                  </div>
+                  {/* 就地选道具：把完整目录（分类 / 筛选 / 表格 / 翻页）铺在当前行下面，
+                      不再挤到右边缩成窄栏，也不用为了翻页跑到别处 */}
+                  {pickingKey === row.key && <ItemPicker inline api={state.api} selectedId={row.itemId}
+                    onChoose={(items: CatalogItem[]) => {
+                      const picked = items[0];
+                      if (!picked) return;
+                      patchRow(row.key, { itemId: picked.id, name: picked.name });
+                      setPickingKey("");
+                    }} />}
+                  </Fragment>
+                ))}
+                <div className="reward-add">
+                  <button type="button" className="secondary" disabled={!!goldRow} onClick={() => addRow("gold")}>
+                    <Plus size={14} /> 金币
+                  </button>
+                  <button type="button" className="secondary" disabled={!!ceraRow} onClick={() => addRow("cera")}>
+                    <Plus size={14} /> 点券
+                  </button>
+                  <button type="button" className="secondary" disabled={itemRows.length >= 5} onClick={() => addRow("item")}>
+                    <Plus size={14} /> 道具
+                  </button>
+                </div>
+              </div>
+
+              {hasCera && <p className="muted benefit-reward-hint">点券是账号级货币，含点券的规则按账号发放，每个账号只发一次；其余奖励随邮件发给收件角色。</p>}
+              {itemRows.length > 0 && <p className="muted benefit-reward-hint">道具通过邮件发放，装备每封数量为 1。一条规则最多 5 种道具。</p>}
+              {badItem && <p className="benefit-error-hint">道具行的物品 ID 需要填写有效数字</p>}
               <div className="check-options">
-                <label className="checkline">
-                  <CheckBox
-                    label="包含未来新建角色"
-                    checked={future}
-                    onChange={() => setFuture(!future)}
-                  />
-                  包含未来新建角色
-                </label>
                 <label className="checkline">
                   <CheckBox
                     label="创建后立即启用"
@@ -126,14 +230,15 @@ export function BenefitsPage({ state, request }: PageProps) {
                 </label>
               </div>
               <div className="form-footer">
-                <span>发放范围：全部现有角色{future ? "及未来角色" : ""}</span>
-                <button className="primary">
+                <span>
+                  {rows.length} 项奖励 · {audienceLabel[audience]} · {scope === "account" ? "每账号一次" : "每角色一次"}
+                </span>
+                <button className="primary" disabled={!!badItem || rows.length === 0}>
                   <Gift size={16} />
                   创建{enabled ? "并启用" : ""}
                 </button>
               </div>
             </form>
-            {rewardKind === "item" && <ItemPicker api={state.api} selectedId={itemId} onChoose={items => { setSelectedItem(items[0]); setItemId(items[0].id); }} />}
             </div>
           )}
           <div className="table-panel glass">
@@ -154,9 +259,7 @@ export function BenefitsPage({ state, request }: PageProps) {
                       <td>
                         <strong>{b.name}</strong>
                         <small className="cell-meta">
-                          {b.scope === "future"
-                            ? "现有及未来角色"
-                            : "全部现有角色"}{" "}
+                          {audienceLabel[b.audience || "all"]}{" "}
                           · {b.scopeLabel || "每角色一次"}
                         </small>
                       </td>

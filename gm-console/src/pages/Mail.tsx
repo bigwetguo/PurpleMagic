@@ -9,9 +9,12 @@ import {
   Trash2,
   History,
   Coins,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { useLive } from "../api/context";
 import { LoadMore, TaskDetail } from "../api/controls";
+import { segment } from "../api/http";
 import type { Attachment } from "../domain";
 import { resolveRecipients } from "../domain";
 import { itemExpirationLabel } from "../item-expiration";
@@ -31,12 +34,28 @@ import { PlayerPicker } from "./Players";
 import { ItemPicker } from "../ItemPicker";
 import { appendAttachments } from "../item-picker";
 
+/** 网关 GET /api/v1/items/{id}/grant-options 里与发放相关的字段（见 gmGrantOptionsCapability）。 */
+type GrantCaps = {
+  kind?: string;
+  equipment?: {
+    canUpgrade?: boolean;
+    canAmplify?: boolean;
+    canForge?: boolean;
+    maxUpgradeLevel?: number;
+    maxForgingLevel?: number;
+  };
+};
+
+/** 增幅类型的中文名，与网关 gmResolveAmplifyGrant 的口径一致。 */
+const amplifyLabels = ["无", "体力", "精神", "力量", "智力"];
+
 export function MailPage({
   state,
   character,
   selection,
   setSelection,
   request,
+  notify,
 }: PageProps) {
   const live = useLive();
   const [taskId, setTaskId] = useState("");
@@ -47,18 +66,111 @@ export function MailPage({
     [gold, setGold] = useState(0),
     [items, setItems] = useState<Attachment[]>([]),
     [checked, setChecked] = useState<string[]>([]),
-    [viewMail, setViewMail] = useState("");
+    [viewMail, setViewMail] = useState(""),
+    // 收件人范围：手动勾选 / 仅在线 / 全部角色（后两者由服务端名册解析）。
+    [scope, setScope] = useState<"manual" | "online" | "all">("manual"),
+    [scopeIds, setScopeIds] = useState<string[]>([]),
+    [scopeBusy, setScopeBusy] = useState(false),
+    // 写邮件卡片是否展开（收起后把屏幕让给物品查找）。
+    [composeOpen, setComposeOpen] = useState(true),
+    // 每件装备的发放能力位（能不能强化/增幅/锻造、锻造上限多少），按道具号缓存。
+    [grants, setGrants] = useState<Record<string, GrantCaps>>({}),
+    // 「发全套」正在查询的道具号（按钮转圈用）。
+    [setBusy, setSetBusy] = useState("");
+
+  // 装备附件的三个框能不能渲染、上限多少，一律由服务端 grant-options 决定：
+  // 装备才支持强化与增幅，且只有武器可锻。拿不到能力位就不渲染那几框
+  // （提交时服务端仍会再校验一遍），绝不按"猜"渲染一个注定被拒的输入框。
+  useEffect(() => {
+    if (!live) return;
+    // 对**每件**附件都取一次能力位。别按 kind 过滤：附件是 CatalogItem 展开来的，
+    // 而 itemDTO 把种类放在 remote.kind、附件上没有顶层 kind —— 按它过滤会一件都取不到。
+    const pending = items.filter((i) => !grants[i.id]);
+    if (!pending.length) return;
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, GrantCaps> = {};
+      await Promise.all(pending.map(async (i) => {
+        try {
+          next[i.id] = (await live.http.get(`/api/v1/items/${segment(i.id)}/grant-options`)).data as GrantCaps;
+        } catch {
+          // 能力位读不到就保持不渲染；不要让整页报错。
+        }
+      }));
+      if (!cancelled && Object.keys(next).length) setGrants((g) => ({ ...g, ...next }));
+    })();
+    return () => { cancelled = true; };
+  }, [items, live, grants]);
+
+  /** 改单个附件的字段（强化/增幅/锻造都是按附件维护的）。 */
+  const patchItem = (id: string, patch: Partial<Attachment>) =>
+    setItems((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+
+  /** 数字输入夹到 [min,max]：空串/非法值回退到 min，不把 NaN 传进命令。 */
+  const clampInt = (raw: string, min: number, max: number) => {
+    const value = Math.trunc(Number(raw));
+    if (!Number.isFinite(value)) return min;
+    return Math.min(max, Math.max(min, value));
+  };
+
+  /** 把某件装备所属套装的全部成员一次加进附件（每件 1 个，装备每封邮件数量为 1）。 */
+  async function addWholeSet(item: Attachment) {
+    if (!live) { notify("当前服务不可用，无法读取套装"); return; }
+    setSetBusy(item.id);
+    try {
+      // 必须在 /api/v1/items/ 前缀下：该前缀由 GMService 本地处理，而 PVF 只在
+      // GMService 侧配置（PlayerGateway 没有 PVF 源，放它那边会 503 读不到数据）。
+      const { data } = await live.http.get(`/api/v1/items/${segment(item.id)}/set-pieces`);
+      const pieces: { itemId: string; name: string }[] = data.pieces || [];
+      if (!data.hasSet || !pieces.length) { notify(`${item.name} 不属于任何套装`); return; }
+      setItems((prev) => {
+        const next = new Map(prev.map((x) => [x.id, { ...x }]));
+        for (const piece of pieces) {
+          const existing = next.get(piece.itemId);
+          // 装备每封邮件数量恒为 1：已经在附件里的也压回 1，但保留已填的强化/增幅/锻造。
+          next.set(piece.itemId, existing
+            ? { ...existing, count: 1 }
+            : { id: piece.itemId, name: piece.name, count: 1, enhance: 0, amplify: 0, forge: 0 });
+        }
+        return [...next.values()];
+      });
+      const missing: { name: string }[] = data.missing || [];
+      notify(missing.length
+        ? `已加入 ${pieces.length} 件；当前 PVF 缺 ${missing.length} 件：${missing.map((m) => m.name).join("、")}`
+        : `已加入「${data.setName}」全套 ${pieces.length} 件`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "读取套装成员失败");
+    } finally {
+      setSetBusy("");
+    }
+  }
   useEffect(() => {
     if (!live || tab === "compose") return;
     void live.guard(() => tab === "inbox" ? live.mailbox() : live.tasks());
     return () => live.cancelScope(tab === "inbox" ? "mailbox" : "tasks");
   }, [live, tab, character.id]);
-  const recipients = resolveRecipients(state, selection),
+  const manualRecipients = resolveRecipients(state, selection),
+    recipients = scope === "manual" ? manualRecipients : scopeIds,
     mails = state.mails.filter((m) => m.characterId === character.id),
     opened = mails.find((m) => m.id === viewMail);
   useEffect(() => {
     if (live && viewMail) void live.guard(() => live.mail(viewMail));
   }, [live, viewMail]);
+  useEffect(() => {
+    if (scope === "manual" || !live) { setScopeIds([]); setScopeBusy(false); return; }
+    let cancelled = false;
+    setScopeIds([]);
+    setScopeBusy(true);
+    void live.guard(async () => {
+      try {
+        const ids = await live.collectCharacterIds(scope === "online");
+        if (!cancelled) setScopeIds(ids);
+      } finally {
+        if (!cancelled) setScopeBusy(false);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [scope, live]);
   const motion = useEnterMotion(tab);
   return (
     <div ref={motion} className="motion-section">
@@ -85,25 +197,61 @@ export function MailPage({
           >
             <div className="panel-heading">
               <h2>写一封邮件</h2>
-              <Pill>系统邮件</Pill>
+              <div className="compose-heading-actions">
+                <Pill>系统邮件</Pill>
+                <button
+                  type="button"
+                  className="compose-toggle"
+                  aria-expanded={composeOpen}
+                  aria-controls="mail-compose-body"
+                  onClick={() => setComposeOpen((open) => !open)}
+                >
+                  {composeOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  {composeOpen ? "收起" : "展开"}
+                </button>
+              </div>
+            </div>
+            <div id="mail-compose-body" className="compose-body" hidden={!composeOpen}>
+            <div className="recipient-scope" role="group" aria-label="收件人范围">
+              {([
+                { id: "manual", label: "手动选择", hint: "从账号与角色里勾选具体收件人" },
+                { id: "online", label: "仅在线角色", hint: "只发给当前在线的角色" },
+                { id: "all", label: "全部角色", hint: "全部角色发放，含离线（上线后可在邮箱领取）" },
+              ] as const).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  title={option.hint}
+                  aria-pressed={scope === option.id}
+                  className={scope === option.id ? "active" : ""}
+                  onClick={() => setScope(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
             <div className="recipient-strip">
               <Users size={19} />
               <div>
-                <strong>{recipients.length} 个收件角色</strong>
+                <strong>{scopeBusy ? "正在统计收件角色…" : `${recipients.length} 个收件角色`}</strong>
                 <span>
-                  {state.characters
-                    .filter((c) => recipients.includes(c.id))
-                    .map((c) => c.name)
-                    .join("、") || "尚未选择收件角色"}
+                  {scope === "manual"
+                    ? state.characters
+                        .filter((c) => recipients.includes(c.id))
+                        .map((c) => c.name)
+                        .join("、") || "尚未选择收件角色"
+                    : scope === "online"
+                      ? "范围：当前在线的全部角色"
+                      : "范围：全部角色（含离线）"}
                 </span>
               </div>
               <button
                 type="button"
                 className="secondary"
+                disabled={scope !== "manual"}
                 onClick={() => setPicker(true)}
               >
-                选择收件人
+                {scope === "manual" ? "选择收件人" : "范围已固定"}
               </button>
             </div>
             <Field label="邮件标题">
@@ -156,70 +304,6 @@ export function MailPage({
                       }
                     />
                   </label>
-                  <label>
-                    增幅/强化
-                    <select
-                      aria-label={`${i.name} 增幅属性`}
-                      value={i.amplify}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setItems(items.map((x) => x.id === i.id
-                          ? { ...x, amplify: v }
-                          : x));
-                      }}
-                    >
-                      <option value={0}>强化</option>
-                      <option value={1}>增幅·体力</option>
-                      <option value={2}>增幅·精神</option>
-                      <option value={3}>增幅·力量</option>
-                      <option value={4}>增幅·智力</option>
-                    </select>
-                  </label>
-                  {i.amplify === 0 ? (
-                    <label>
-                      强化等级
-                      <input
-                        aria-label={`${i.name} 强化等级`}
-                        type="number"
-                        min={0}
-                        max={31}
-                        value={i.enhance}
-                        onChange={(e) => {
-                          const n = Math.max(0, Math.min(31, Number(e.target.value) || 0));
-                          setItems(items.map((x) => x.id === i.id ? { ...x, enhance: n } : x));
-                        }}
-                      />
-                    </label>
-                  ) : (
-                    <label>
-                      增幅等级
-                      <input
-                        aria-label={`${i.name} 增幅等级`}
-                        type="number"
-                        min={0}
-                        max={31}
-                        value={i.amplifyLevel}
-                        onChange={(e) => {
-                          const n = Math.max(0, Math.min(31, Number(e.target.value) || 0));
-                          setItems(items.map((x) => x.id === i.id ? { ...x, amplifyLevel: n } : x));
-                        }}
-                      />
-                    </label>
-                  )}
-                  <label>
-                    锻造等级
-                    <input
-                      aria-label={`${i.name} 锻造等级`}
-                      type="number"
-                      min={0}
-                      max={8}
-                      value={i.forge}
-                      onChange={(e) => {
-                        const n = Math.max(0, Math.min(8, Number(e.target.value) || 0));
-                        setItems(items.map((x) => x.id === i.id ? { ...x, forge: n } : x));
-                      }}
-                    />
-                  </label>
                   <button
                     type="button"
                     className="icon-button"
@@ -228,6 +312,66 @@ export function MailPage({
                   >
                     <X size={16} />
                   </button>
+                  {(() => {
+                    const grant = grants[i.id];
+                    // 种类只认服务端 grant-options 里的 kind（附件对象本身没有顶层 kind）。
+                    if (!grant || grant.kind !== "equipment") return null;
+                    const caps = grant.equipment || {};
+                    const maxUpgrade = caps.maxUpgradeLevel ?? 31;
+                    const maxForge = caps.maxForgingLevel ?? 0;
+                    return (
+                      <div className="attachment-options">
+                        {caps.canUpgrade && (
+                          <label>
+                            强化
+                            <input
+                              aria-label={`${i.name} 强化等级`}
+                              type="number"
+                              min={0}
+                              max={maxUpgrade}
+                              value={i.enhance || 0}
+                              onChange={(e) => patchItem(i.id, { enhance: clampInt(e.target.value, 0, maxUpgrade) })}
+                            />
+                          </label>
+                        )}
+                        {caps.canAmplify && (
+                          <label>
+                            增幅
+                            <select
+                              aria-label={`${i.name} 增幅类型`}
+                              value={i.amplify || 0}
+                              onChange={(e) => patchItem(i.id, { amplify: Number(e.target.value) })}
+                            >
+                              {amplifyLabels.map((label, index) => (
+                                <option key={label} value={index}>{index ? `${index} ${label}` : label}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        {caps.canForge && (
+                          <label>
+                            锻造
+                            <input
+                              aria-label={`${i.name} 锻造等级`}
+                              type="number"
+                              min={0}
+                              max={maxForge}
+                              value={i.forge || 0}
+                              onChange={(e) => patchItem(i.id, { forge: clampInt(e.target.value, 0, maxForge) })}
+                            />
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={setBusy === i.id}
+                          onClick={() => void addWholeSet(i)}
+                        >
+                          {setBusy === i.id ? "读取套装…" : "发全套"}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               ))}
             </div>
@@ -240,6 +384,7 @@ export function MailPage({
                 onChange={(e) => setGold(Number(e.target.value))}
               />
             </Field>
+            </div>
             <div className="form-footer">
               <span>发送后在发放记录中查看结果</span>
               <button
@@ -255,48 +400,7 @@ export function MailPage({
             </div>
           </form>
           <aside className="item-picker-column">
-            <ItemPicker api={state.api} multiple addedIds={items.map(i => i.id)} onChoose={(selected, count) => setItems(appendAttachments(items, selected, count))} />
-            <section className="glass content-panel summary-panel">
-            <h3>本次发放</h3>
-            <dl className="detail-list">
-              <div>
-                <dt>收件角色</dt>
-                <dd>{recipients.length} 位</dd>
-              </div>
-              <div>
-                <dt>附件种类</dt>
-                <dd>{items.length} 种</dd>
-              </div>
-              <div>
-                <dt>每角色金币</dt>
-                <dd>{number(gold)}</dd>
-              </div>
-              <div>
-                <dt>金币总计</dt>
-                <dd className="gold-text">
-                  {number(gold * recipients.length)}
-                </dd>
-              </div>
-            </dl>
-            <div className="form-divider" />
-            <h3>收件名单</h3>
-            <ul className="recipient-names">
-              {state.characters
-                .filter((c) => recipients.includes(c.id))
-                .map((c) => (
-                  <li key={c.id}>
-                    <span>
-                      {c.name}
-                      <small>
-                        {state.accounts.find((a) => a.id === c.accountId)?.name}
-                      </small>
-                    </span>
-                    <Pill>Lv.{c.level}</Pill>
-                  </li>
-                ))}
-            </ul>
-            {!recipients.length && <Empty title="选择收件人" />}
-            </section>
+            <ItemPicker api={state.api} multiple addedIds={items.map(i => i.id)} addedItems={items} onChoose={(selected, count) => setItems(appendAttachments(items, selected, count))} />
           </aside>
         </div>
       ) : tab === "inbox" ? (

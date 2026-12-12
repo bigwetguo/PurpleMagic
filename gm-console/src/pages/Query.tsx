@@ -60,7 +60,7 @@ export function ItemLibrary({ state }: PageProps) {
     <>
       <div className="toolbar">
         <SearchField
-          placeholder="搜索 PVF 物品名称或 ID"
+          placeholder="搜索 PVF 物品名称或 ID；可用空格分词，如「神之 胸」"
           value={q}
           onChange={setQ}
         />

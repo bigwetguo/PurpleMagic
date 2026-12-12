@@ -10,6 +10,39 @@ import {
 } from "lucide-react";
 import { Tabs, Field, type PageProps } from "../ui";
 import { HubStatus } from "../api/controls";
+
+/** 单个 PVF 文件的指纹（网关 /api/v1/pvf/status 下发）。 */
+type PvfDigest = {
+  path: string;
+  size: number;
+  mtime: string;
+  sha256: string;
+  exists: boolean;
+  error?: string;
+};
+
+/** GM 侧 / 游戏服 / 网关期望 的三方对比结果。 */
+type PvfStatus = {
+  gm: PvfDigest;
+  game: PvfDigest;
+  index: PvfDigest;
+  expectedSha256: string;
+  gmMatchesGame: boolean;
+  gmMatchesExpected: boolean;
+  drift: boolean;
+  message: string;
+};
+
+/** 「从服务端同步 PVF」的后台任务状态。 */
+type PvfSync = {
+  running: boolean;
+  done: boolean;
+  failed: boolean;
+  step: string;
+  log: string[];
+  needRestart: boolean;
+  elapsedSeconds?: number;
+};
 import { useLive } from "../api/context";
 function HubSettings({
   state,
@@ -237,11 +270,26 @@ export function Settings(props: PageProps) {
 function PVFSettings({ state }: PageProps) {
   const live = useLive()!;
   const mode = state.api?.resources.pvfMode;
+  const status = state.api?.resources.pvfStatus as PvfStatus | undefined;
+  const sync = state.api?.resources.pvfSync as PvfSync | undefined;
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     void live.guard(() => live.pvfMode());
-    return () => live.cancelScope("pvfMode");
+    // 一并取版本对比：GM 侧 / 游戏服 / 网关期望 —— 三者不一致时界面要直接说清楚。
+    void live.guard(() => live.pvfStatus());
+    void live.guard(() => live.pvfSyncStatus());
+    return () => {
+      live.cancelScope("pvfMode");
+      live.cancelScope("pvfStatus");
+      live.cancelScope("pvfSync");
+    };
   }, [live]);
+  // 同步在跑时轮询进度：重建索引要几分钟，不能只靠一次请求。
+  useEffect(() => {
+    if (!sync?.running) return;
+    const timer = setTimeout(() => void live.guard(() => live.pvfSyncStatus()), 2000);
+    return () => clearTimeout(timer);
+  }, [live, sync]);
   useEffect(() => {
     if (!mode?.loading) return;
     const timer = setTimeout(() => void live.guard(() => live.pvfMode()), 1500);
@@ -286,9 +334,41 @@ function PVFSettings({ state }: PageProps) {
         </button>
         <button
           className="secondary"
-          onClick={() => void live.guard(() => live.pvfMode())}
+          onClick={() =>
+            void live.guard(async () => {
+              await live.pvfMode();
+              await live.pvfStatus();
+            })
+          }
         >
           刷新状态
+        </button>
+        <button
+          className="secondary"
+          disabled={!!sync?.running || !status?.drift}
+          title={
+            status?.drift
+              ? "把游戏服正在用的 PVF 同步到 GM 侧，并重建索引"
+              : "当前 GM 侧与游戏服一致，无需同步"
+          }
+          onClick={() => {
+            if (!window.confirm(
+              "将执行：\n" +
+              "1. 用游戏服 PVF 覆盖 GM 侧 PVF\n" +
+              "2. 重建索引（几分钟，期间不要关页面）\n" +
+              "3. 更新 gateway.json 的 PVF 哈希\n\n" +
+              "完成后需要重启 GM 服务才生效。继续？",
+            )) return;
+            void live.guard(async () => {
+              try {
+                await live.pvfSyncStart();
+              } catch (e) {
+                window.alert((e as Error).message);
+              }
+            });
+          }}
+        >
+          从服务端同步 PVF
         </button>
       </div>
       {mode && (
@@ -301,6 +381,77 @@ function PVFSettings({ state }: PageProps) {
         <p className="inline-error" role="alert">
           {mode.error}
         </p>
+      )}
+      {status && (
+        <>
+          <h4 style={{ marginTop: 18 }}>版本一致性</h4>
+          <p className={status.drift ? "inline-error" : "muted"} role="status">
+            {status.message}
+          </p>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>来源</th>
+                  <th>SHA256</th>
+                  <th>大小</th>
+                  <th>修改时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  { label: "GM 侧", digest: status.gm },
+                  { label: "游戏服", digest: status.game },
+                ].map(({ label, digest }) => (
+                  <tr key={label}>
+                    <td>{label}</td>
+                    <td className="muted" style={{ overflowWrap: "anywhere" }}>
+                      {digest.exists ? digest.sha256.slice(0, 16) : (digest.error || "缺失")}
+                    </td>
+                    <td className="muted">
+                      {digest.exists ? `${(digest.size / 1048576).toFixed(1)} MiB` : "-"}
+                    </td>
+                    <td className="muted">
+                      {digest.exists ? new Date(digest.mtime).toLocaleString("zh-CN") : "-"}
+                    </td>
+                  </tr>
+                ))}
+                <tr>
+                  <td>网关期望</td>
+                  <td className="muted" style={{ overflowWrap: "anywhere" }}>
+                    {status.expectedSha256 ? status.expectedSha256.slice(0, 16) : "未配置"}
+                  </td>
+                  <td className="muted" colSpan={2}>
+                    {status.gmMatchesExpected ? "与 GM 侧一致" : "与 GM 侧不一致（重启前必须先对齐）"}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {status.index && !status.index.exists && (
+            <p className="inline-error">磁盘索引缺失：{status.index.path || "未配置"}</p>
+          )}
+        </>
+      )}
+      {sync && (sync.running || sync.done) && (
+        <>
+          <p role="status" className={sync.failed ? "inline-error" : "muted"}>
+            同步：{sync.step}
+            {sync.running ? "…" : ""}
+            {typeof sync.elapsedSeconds === "number" ? `（耗时 ${sync.elapsedSeconds} 秒）` : ""}
+          </p>
+          {sync.failed && sync.log.length > 0 && (
+            <p className="inline-error" role="alert">
+              {sync.log[sync.log.length - 1]}
+            </p>
+          )}
+          {sync.needRestart && (
+            <p className="inline-error" role="alert">
+              已同步完成，<b>重启 GM 服务后生效</b>：在网关后台点重启，或执行
+              <code> systemctl restart purplemagic-gateway</code>
+            </p>
+          )}
+        </>
       )}
       <p className="muted">
         设置自动保存。加载期间继续使用磁盘索引，切回后释放内存归档。

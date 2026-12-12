@@ -1,1 +1,15 @@
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include="..\Core\Launcher.Core.csproj"/></ItemGroup><ItemGroup Condition="'$(AntiCheat)' != 'true'"><Compile Remove="AntiCheat\**\*.cs" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+  <ItemGroup><ProjectReference Include="..\Core\Launcher.Core.csproj"/></ItemGroup>
+  <ItemGroup Condition="'$(AntiCheat)' != 'true'"><Compile Remove="AntiCheat\**\*.cs" /></ItemGroup>
+  <!-- 原生辅助：随启动器输出，默认运行时不启用（DNFBRIDGE_NATIVE_HELPER=1 才注入）。 -->
+  <ItemGroup>
+    <Content Include="..\NativeHelper\NativeHelper.dll" Link="NativeHelper.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\NativeHelper\injector\NativeInjector.exe')">
+    <Content Include="..\NativeHelper\injector\NativeInjector.exe" Link="NativeInjector.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <Target Name="WarnMissingNativeInjector" BeforeTargets="PrepareForBuild" Condition="!Exists('..\NativeHelper\injector\NativeInjector.exe')">
+    <Warning Text="NativeInjector.exe 尚未构建；先运行 launcher/NativeHelper/injector/build.cmd（缺少时注入开关不可用）。" />
+  </Target>
+</Project>

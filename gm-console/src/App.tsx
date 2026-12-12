@@ -1,4 +1,3 @@
-import { DelayedSpinner } from "./Loading";
 import { useEffect, useState, useMemo } from "react";
 import {
   LayoutDashboard,
@@ -9,8 +8,10 @@ import {
   Gift,
   CalendarDays,
   ShieldCheck,
+  Zap,
   Users,
   Settings2,
+  PackageSearch,
   Megaphone,
   Sun,
   Moon,
@@ -39,6 +40,7 @@ import {
   type PageProps,
 } from "./ui";
 import { Inventory } from "./pages/Inventory";
+import { MagicSealPage } from "./pages/MagicSeal";
 import { Dashboard } from "./pages/Dashboard";
 import { Players, PlayerPicker } from "./pages/Players";
 import { MailPage } from "./pages/Mail";
@@ -47,6 +49,8 @@ import { GmPage } from "./pages/Gm";
 import { AntiCheatPage } from "./pages/AntiCheat";
 import { ActivitiesPage } from "./pages/Activities";
 import { BenefitsPage } from "./pages/Benefits";
+import { HotUpdatePage } from "./pages/HotUpdate";
+import { AuctionBotPage } from "./pages/AuctionBot";
 import { SystemSettings } from "./pages/SystemSettings";
 import { Settings } from "./pages/Settings";
 import { ConsoleAPI } from "./api/console";
@@ -88,15 +92,29 @@ const navigation = [
     sub: "按章节查看任务进度，完成或重置选中任务。",
   },
   {
+    id: "magic-seal",
+    label: "魔法封印",
+    icon: PackageSearch,
+    title: "魔法封印",
+    sub: "调整装备封印词条的数量、属性与等级（S/A/B/C）。",
+  },
+  {
     id: "gm",
     label: "GM",
     icon: WandSparkles,
     title: "GM 管理",
     sub: "角色成长与资产调整。",
   },
+  {
+    id: "hot-update",
+    label: "热更新",
+    icon: Zap,
+    title: "游戏数值热更新",
+    sub: "出售价、强化成功、史诗掉率与魔盒奖励，在线改库 1 秒内生效。",
+  },
   { id: "anti-cheat", label: "反作弊", icon: ShieldCheck, title: "反作弊", sub: "查看通关与异常频率，管理账号和 IP 封禁。" },
   { id: "activities", label: "活动管理", icon: CalendarDays, title: "游戏活动", sub: "管理全服活动开关，查看实际生效状态。" },
-  { id: "benefits", label: "福利规则", icon: Gift, title: "福利规则", sub: "全局奖励自动发放，查看每个账号与角色的发放情况。" },
+  { id: "benefits", label: "福利", icon: Gift, title: "福利", sub: "全局福利自动发放：金币、点券、多种道具可放在一条规则里。" },
   {
     id: "accounts",
     label: "账号与角色",
@@ -111,8 +129,28 @@ const navigation = [
     title: "公告与下载源",
     sub: "维护公告、更新资源地址与游戏连接。",
   },
+  {
+    id: "auction-bot",
+    label: "拍卖行假人",
+    icon: PackageSearch,
+    title: "拍卖行假人市场",
+    sub: "全目录虚拟挂单、定价与收购预算，改完按新配置重建市场。",
+  },
   { id: "system", label: "系统设置", icon: Settings2, title: "系统设置", sub: "配置 GM 工作台的全局行为。" },
 ] as const;
+
+/**
+ * 完全不依赖角色的全局分区：页头不显示「当前角色」，也不显示角色身份卡。
+ * 拍卖行假人是全服市场配置，和选中的角色没有关系，所以放这里。
+ */
+const GLOBAL_SECTIONS: readonly Section[] = ["query", "benefits", "activities", "anti-cheat", "auction-bot"];
+
+/**
+ * 打开前不必先选角色：上面那些全局页，加上自带选择器的页面（任务页有自己的英雄榜）。
+ * 注意它比 GLOBAL_SECTIONS 宽——这些页仍会显示「当前角色」入口。
+ */
+const NO_CHARACTER_REQUIRED: readonly Section[] = [...GLOBAL_SECTIONS, "accounts", "settings", "system", "quests"];
+
 const preferenceKey = "purplemagic-glass-appearance-v1";
 function readPreferences() {
   try {
@@ -184,22 +222,6 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  useEffect(() => {
-    const visible = () => {
-      if (!document.hidden && live?.meta.authenticated) {
-        live.http.invalidate(["players", "directory", "presence"]);
-        void live.guard(async () => {
-          if (live.sectionId === "inventory") await live.inventory(live.meta.inventory.tab as import("./domain").InventoryTab);
-          else if (live.sectionId === "accounts") {
-            const d = live.meta.directory;
-            await live.directory(d.mode, d.q, false, d.accountId || "", d.online);
-          }
-        });
-      }
-    };
-    document.addEventListener("visibilitychange", visible);
-    return () => document.removeEventListener("visibilitychange", visible);
-  }, [live]);
   useEffect(() => {
     if (demo) persistState(state);
   }, [state]);
@@ -304,7 +326,7 @@ export function App() {
             pending.command.recipients.includes(c.id),
         )
       : [];
-  const noIdentity = ["query", "accounts", "settings", "system", "quests", "benefits", "activities", "anti-cheat"].includes(section);
+  const noIdentity = NO_CHARACTER_REQUIRED.includes(section);
   if (live && !state.api?.authenticated) {
     return <LiveContext.Provider value={live}>
       <div className="app-shell auth-shell">
@@ -469,12 +491,12 @@ export function App() {
                     aria-label={(state.api?.busy || !!state.api?.reading || !!state.api?.inventory.loading) ? "正在读取" : undefined}
                     aria-hidden={!(state.api?.busy || !!state.api?.reading || !!state.api?.inventory.loading)}
                   >
-                    <DelayedSpinner size={20} active={!!(state.api?.busy || state.api?.reading || state.api?.inventory.loading)} />
+                    <LoaderCircle size={20} className={(state.api?.busy || !!state.api?.reading || !!state.api?.inventory.loading) ? "is-spinning" : undefined} aria-hidden="true" />
                   </span>
                 </div>
                 <p>{nav.sub}</p>
               </div>
-              {!["query", "benefits", "activities", "anti-cheat"].includes(section) && <button
+              {!GLOBAL_SECTIONS.includes(section) && <button
                 className="secondary current-target"
                 onClick={() => setPickCharacter(true)}
               >
@@ -507,12 +529,12 @@ export function App() {
                 </button>
               </div>
             )}
-            <div key={`${section}-${["query", "benefits", "activities", "anti-cheat"].includes(section) ? "global" : character.id}`} className="page-content">
+            <div key={`${section}-${GLOBAL_SECTIONS.includes(section) ? "global" : character.id}`} className="page-content">
               {live && !state.api?.authenticated ? (
                 <LoginPanel />
               ) : live &&
                 !live.current &&
-                !["query", "accounts", "settings", "system", "quests", "benefits", "activities", "anti-cheat"].includes(section) ? (
+                !NO_CHARACTER_REQUIRED.includes(section) ? (
                 <div className="glass content-panel">
                   <Empty title="选择一位角色开始管理" />
                   <button className="primary" onClick={() => go("accounts")}>
@@ -521,7 +543,9 @@ export function App() {
                 </div>
               ) : (
                 <>
-                  {section === "inventory" ? (
+                  {section === "magic-seal" ? (
+                    <Inventory {...props} sealMode />
+                  ) : section === "inventory" ? (
                     <Inventory {...props} />
                   ) : section === "query" ? (
                     <Dashboard {...props} />
@@ -531,12 +555,16 @@ export function App() {
                     <MailPage {...props} />
                   ) : section === "quests" ? (
                     <QuestPage {...props} />
+                  ) : section === "hot-update" ? (
+                    <HotUpdatePage {...props} />
                   ) : section === "anti-cheat" ? (
                     <AntiCheatPage {...props} />
                   ) : section === "activities" ? (
                     <ActivitiesPage {...props} />
                   ) : section === "benefits" ? (
                     <BenefitsPage {...props} />
+                  ) : section === "auction-bot" ? (
+                    <AuctionBotPage {...props} />
                   ) : section === "system" ? (
                     <SystemSettings {...props} />
                   ) : section === "gm" ? (

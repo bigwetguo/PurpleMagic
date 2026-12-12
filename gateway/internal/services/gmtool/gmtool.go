@@ -41,7 +41,7 @@ const (
 	// BaselineID 显示在状态栏。
 	BaselineID = "90cn-mariadb-v1"
 
-	sessionTTL         = 12 * time.Hour
+	sessionTTL         = 24 * time.Hour
 	maxBodyBytes       = 1 << 20
 	readHeaderTimeout  = 10 * time.Second
 	readTimeout        = 30 * time.Second
@@ -137,8 +137,12 @@ type Server struct {
 
 	items        *itemIndex
 	pvf          *pvfCache
+	randomOption *randomOptionStore
 	questIndexMu sync.Mutex
 	questIndex   *questDiskIndex
+
+	buyback         goldBuybackState
+	nextBuybackScan time.Time
 
 	stopOnce sync.Once
 	ownsDB   bool
@@ -200,7 +204,8 @@ func newServer(cfg Config, deps Deps, managed bool) (*Server, error) {
 		sessions: make(map[string]time.Time),
 		failures: make(map[string][]time.Time),
 		grants:   make(map[string]grantRecord),
-		pvf:      newPVFCache(),
+		pvf:          newPVFCache(),
+		randomOption: newRandomOptionStore(),
 	}
 	// 开关开着却没有探针 = 守卫全程降级（放行 + 每次记 gm-online-guard-probe-missing）。
 	// 启动时说清楚，避免操作者以为"已经拦住在线角色"。
@@ -240,6 +245,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.ln = ln
 	go s.items.start(ctx)
+	go s.runGoldConsignBuyback(ctx)
 	go func() {
 		s.cfg.Logger("dnf90 gm tool listening", "addr", s.cfg.Listen)
 		if err := s.http.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

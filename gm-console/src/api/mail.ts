@@ -1,8 +1,38 @@
 import type { ConsoleAPI } from "./console";
-import type { Command, Selection } from "../domain";
+import type { Attachment, Command, Selection } from "../domain";
 import type { DTO, Pending, Step } from "./model";
 import { ApiError, segment } from "./http";
 import { itemExpirationLabel } from "../item-expiration";
+
+/** 服务端 grant-options 的装备能力块，字段见网关 gmGrantOptionsCapability。 */
+type GrantEquipment = {
+  maxUpgradeLevel?: number;
+  canUpgrade?: boolean;
+  canAmplify?: boolean;
+  canForge?: boolean;
+  maxForgingLevel?: number;
+};
+
+/**
+ * 把附件上填的强化/增幅/锻造整理成服务端 options，并按能力位当场校验。
+ *
+ * 校验放在提交前而不是等预览失败：面板上有三个框，填了却发不出去最费时间。
+ * 服务端仍会按同一口径再校验一遍（两层必须报同一个规则）。
+ */
+export function mailGrantOptions(a: Attachment, grant: DTO): DTO {
+  const equipment = (grant.equipment || {}) as GrantEquipment;
+  const reinforce = Math.trunc(a.enhance || 0);
+  const amplifyType = Math.trunc(a.amplify || 0);
+  const forgingLevel = Math.trunc(a.forge || 0);
+  const maxUpgrade = equipment.maxUpgradeLevel ?? 31;
+  if (reinforce < 0 || reinforce > maxUpgrade) throw new Error(`${a.name} 的强化等级须为 0–${maxUpgrade}`);
+  if (amplifyType > 0 && !equipment.canAmplify) throw new Error(`${a.name} 不支持增幅`);
+  if (amplifyType < 0 || amplifyType > 4) throw new Error(`${a.name} 的增幅类型须为 0–4`);
+  if (forgingLevel > 0 && !equipment.canForge) throw new Error(`${a.name} 不支持锻造`);
+  const maxForge = equipment.maxForgingLevel ?? 0;
+  if (forgingLevel < 0 || forgingLevel > maxForge) throw new Error(`${a.name} 的锻造等级须为 0–${maxForge}`);
+  return { reinforce, amplifyType, forgingLevel, expireDays: 0, equipmentQuality: "default" };
+}
 
 // Stop starting work after an error, but drain already-started requests before
 // returning. Results keep attachment order regardless of response order.
@@ -31,16 +61,23 @@ export async function prepareMail(api: ConsoleAPI, command: Extract<Command, {ki
   const targets = recipients.map(c => ({ accountId: c.accountId, characterId: c.id }));
   const owners = new Map(recipients.map(c => [c.id, c.accountId]));
   p.target = `${recipients.length} 个收件角色`;
-  // All previews validate the item and its options on the server. One fresh
-  // generation is sufficient for the whole batch; no per-item options lookup.
-  const options: DTO = command.items.length
-    ? (await api.http.get(`/api/v1/items/${segment(command.items[0].id)}/grant-options`)).data : {};
+  // 每件道具各自取一次能力位：能不能强化/增幅、能不能锻造、锻造上限多少都由服务端
+  // 说了算（装备才支持强化与增幅，且只有武器可锻）。原先只取第一件的选项、后几件
+  // 硬编码 amplifyType/forgingLevel = 0，所以增幅和锻造根本发不出去。
+  const grants = new Map<string, DTO>();
+  if (command.items.length) {
+    await mapMailBatch(command.items, async (a) => {
+      const { data } = await api.http.get(`/api/v1/items/${segment(a.id)}/grant-options`);
+      grants.set(a.id, data);
+      return data;
+    });
+  }
   const attachments = command.items.length ? command.items : [null];
   const prepared = await mapMailBatch(attachments, async (a, i) => {
     const reward: DTO = { title: command.title, body: command.body, gold: i === 0 ? command.gold : 0, recipients: targets };
-    if (a) Object.assign(reward, { itemId: a.id, count: a.count, pvfChecksum: options.pvfChecksum,
-      options: { reinforce: a.amplify > 0 ? (a.amplifyLevel || 0) : a.enhance, amplifyType: a.amplify > 0 ? a.amplify : 0,
-        forgingLevel: a.forge || 0, expireDays: 0, equipmentQuality: "default" } });
+    const grant: DTO = a ? grants.get(a.id) || {} : {};
+    if (a) Object.assign(reward, { itemId: a.id, count: a.count, pvfChecksum: grant.pvfChecksum,
+      options: mailGrantOptions(a, grant) });
     const job = await api.http.post("/api/v1/mail/preview", reward, `${p.id}-preview-${i}`);
     const { data } = await api.http.get(`/api/v1/tasks/${job.id}/confirmation`);
     const names = (data.recipients || []).map((v: DTO) => ({ id: v.characterId, name: v.name, accountId: v.accountId }));
@@ -51,7 +88,7 @@ export async function prepareMail(api: ConsoleAPI, command: Extract<Command, {ki
     if (a && actual && Object.hasOwn(actual, "expiresAt")) {
       const timestamp = actual.expiresAt ? Date.parse(actual.expiresAt) / 1000 : 0;
       if (Number.isFinite(timestamp)) expiry = { known: true, absoluteExpireTime: timestamp, usablePeriodDays: 0 };
-    } else if (i === 0 && options.expiration) expiry = { known: true, absoluteExpireTime: options.expiration.defaultExpireTime || 0, usablePeriodDays: options.expiration.usablePeriodDays || 0 };
+    } else if (i === 0 && grant.expiration) expiry = { known: true, absoluteExpireTime: grant.expiration.defaultExpireTime || 0, usablePeriodDays: grant.expiration.usablePeriodDays || 0 };
     const step: Step = { id: `${p.id}-${i}`, label: `邮件 ${i + 1} / ${attachments.length}${a ? ` · ${a.name}（ID ${a.id}）× ${a.count} · ${itemExpirationLabel(expiry)}` : ""}`,
       path: `/api/v1/tasks/${job.id}/run`, body: { revision: job.revision, confirm: true, retry: false }, kind: "task", result: job };
     return { step, names };

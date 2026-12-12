@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"sync"
@@ -69,6 +70,15 @@ type catalogRequest struct {
 	Draft        testbenefits.MailDraft  `json:"draft,omitempty"`
 	Reward       v1RewardInput           `json:"reward,omitempty"`
 	Scope        testbenefits.GrantScope `json:"scope,omitempty"`
+	// 魔法封印编辑：mode 只有 open/apply，sealChoices 是面板选定的属性/档位。
+	// PVF 解析只在 GMService 侧（有完整归档），PlayerGateway 只带参数过来。
+	Mode        string                       `json:"mode,omitempty"`
+	SealChoices []v1RandomOptionRequestEntry `json:"sealChoices,omitempty"`
+	// IncludeAll 让 random-option-plan 额外返回全表候选（几百项，默认不传）。
+	IncludeAll bool `json:"includeAll,omitempty"`
+	// OpenGrade / OpenMax 控制 mode=open 的抽取：固定档位标签、是否取该档上限。
+	OpenGrade string `json:"openGrade,omitempty"`
+	OpenMax   bool   `json:"openMax,omitempty"`
 }
 type catalogResult struct {
 	Value  json.RawMessage `json:"value,omitempty"`
@@ -313,7 +323,7 @@ func NewCatalog(ctx context.Context, cfg Config, source dnfpvf.Source) (*Server,
 	if cfg.Logger == nil {
 		cfg.Logger = func(string, ...any) {}
 	}
-	s := &Server{cfg: cfg, deps: Deps{PVF: func() (dnfpvf.Source, error) { return source, nil }}, sessions: make(map[string]time.Time), failures: make(map[string][]time.Time), grants: make(map[string]grantRecord), pvf: newPVFCache()}
+	s := &Server{cfg: cfg, deps: Deps{PVF: func() (dnfpvf.Source, error) { return source, nil }}, sessions: make(map[string]time.Time), failures: make(map[string][]time.Time), grants: make(map[string]grantRecord), pvf: newPVFCache(), randomOption: newRandomOptionStore()}
 	if err := s.loadRememberedSessions(); err != nil {
 		return nil, err
 	}
@@ -467,6 +477,32 @@ func (s *Server) resolveCatalog(ctx context.Context, in catalogRequest) (any, er
 			return s.itemcfgBuildCapability(entry, in.Stack, in.At)
 		}
 		return s.itemcfgApplyOptionsWithSeed(in.Target, entry, in.Stack, in.Options, in.At, in.Seed)
+	case "random-option-plan":
+		entry, ok := s.items.lookup(in.ItemID)
+		if !ok || entry.Invalid || in.Stack.ItemID != int64(in.ItemID) {
+			return nil, errors.New("catalog item identity mismatch")
+		}
+		// 与本地分支共用同一个实现：PVF 只在 GS 侧（本进程）可读。
+		return s.randomOptionViewLocal(entry, in.Stack, in.IncludeAll)
+	case "random-option-build":
+		entry, ok := s.items.lookup(in.ItemID)
+		if !ok || entry.Invalid {
+			return nil, errors.New("catalog item identity mismatch")
+		}
+		plan, source, err := s.randomOptionPlan(entry)
+		if err != nil {
+			return nil, err
+		}
+		if !plan.Supported {
+			return nil, fmt.Errorf("%w：%s", errRandomOptionUnsupported, plan.Reason)
+		}
+		var all []randomOptionChoice
+		if in.Mode != "open" {
+			if config, cfgErr := s.randomOptionConfigFor(source); cfgErr == nil {
+				all = s.randomOptionAllChoicesForEntry(source, config, entry, plan.Rarity, plan.MinimumLevel)
+			}
+		}
+		return randomOptionBuildValues(plan, all, in.Mode, in.SealChoices, in.OpenGrade, in.OpenMax)
 	}
 	return nil, errors.New("unknown catalog operation")
 }

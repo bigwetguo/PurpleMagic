@@ -132,7 +132,7 @@ public static class ChannelProbe
         var count = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8));
         if (count <= 0 || count > 1024 || data.Length < 12 + count * 48 || data.Length - (12 + count * 48) >= 16)
             throw new InvalidDataException("Invalid directory size");
-        var expected = IPAddress.Parse(expectedHost);
+        var expected = HostResolver.ToAddress(expectedHost);
         var ports = new HashSet<int>();
         for (var i = 0; i < count; i++)
         {

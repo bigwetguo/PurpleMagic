@@ -245,7 +245,7 @@ var itemcfgForgingExtraKeys = []string{"byte_57", "value_57"}
 // 与 api_items_grant_options.go:88 的 gmMailGrantOptionKeys 同一形态）。
 var itemcfgOptionKeys = []string{
 	"qualityMode", "upgradeLevel", "amplifyType", "forgingLevel",
-	"avatarOptionValue", "expirationDays",
+	"avatarOptionValue", "expirationDays", "seal",
 }
 
 var (
@@ -298,9 +298,25 @@ type itemcfgOptionsRequest struct {
 	QualityMode       *int `json:"qualityMode"`
 	UpgradeLevel      *int `json:"upgradeLevel"`
 	AmplifyType       *int `json:"amplifyType"`
+	AmplifyValue      *int `json:"amplifyValue"`
+	ForceAmplify      bool `json:"forceAmplify"`
 	ForgingLevel      *int `json:"forgingLevel"`
 	AvatarOptionValue *int `json:"avatarOptionValue"`
 	ExpirationDays    *int `json:"expirationDays"`
+	Seal              *itemcfgSealRequest `json:"seal"`
+}
+
+// itemcfgSealRequest 是魔法封印（random option）的写入请求。
+// 与独立页 /magic-seal-operations 的 body 同形，但走背包同一次事务。
+type itemcfgSealRequest struct {
+	Count   int                      `json:"count"`
+	Options []itemcfgSealOption      `json:"options"`
+}
+
+type itemcfgSealOption struct {
+	Type  int    `json:"type"`
+	Grade string `json:"grade"`
+	Value int    `json:"value"`
 }
 
 type itemcfgConfigureRequest struct {
@@ -557,6 +573,9 @@ func (s *Server) handleItemConfigOptions(w http.ResponseWriter, r *http.Request)
 
 // itemcfgApplied 是一次配置真正落地的结果（进响应、事件与测试断言）。
 type itemcfgApplied struct {
+	// 魔法封印的写入结果（供回执展示）
+	SealCount   int
+	SealEntries []string
 	Stack        dnfrepo.ItemStack
 	Kind         string
 	Applied      []string
@@ -762,7 +781,7 @@ func (s *Server) itemcfgApplyOptionsWithSeed(target itemcfgTarget, entry itemEnt
 	}
 
 	wantsEquipmentFields := options.QualityMode != nil || options.UpgradeLevel != nil ||
-		options.AmplifyType != nil || options.ForgingLevel != nil
+		options.AmplifyType != nil || options.ForgingLevel != nil || options.Seal != nil
 	if !wantsEquipmentFields {
 		if len(result.Applied) == 0 {
 			return itemcfgApplied{}, itemcfgReject("no_options", itemcfgErrNoOptions)
@@ -795,6 +814,19 @@ func (s *Server) itemcfgApplyOptionsWithSeed(target itemcfgTarget, entry itemEnt
 	result.AmplifyType = itemcfgAmplifyTypeOf(stack)
 	result.AmplifyValue = itemcfgAmplifyValueOf(stack)
 	result.ForgingLevel = itemcfgForgingLevelOf(stack)
+
+	// 魔法封印：与强化/锻造同一次事务落库（见 magic_seal.go 的算法）。
+	// 只有紫装/粉装可写；未解封装备首次写入时自动创建 random_option_* 系列键。
+	if options.Seal != nil {
+		sealed, e := s.itemcfgApplySeal(&stack, entry, options.Seal)
+		if e != nil {
+			return itemcfgApplied{}, e
+		}
+		result.Stack = stack
+		result.Applied = append(result.Applied, "seal")
+		result.SealCount = sealed.Count
+		result.SealEntries = sealed.Entries
+	}
 
 	if options.QualityMode != nil {
 		mode := *options.QualityMode
@@ -853,9 +885,10 @@ func (s *Server) itemcfgApplyOptionsWithSeed(target itemcfgTarget, entry itemEnt
 			return itemcfgApplied{}, itemcfgReject("amplify_type_out_of_range", fmt.Errorf(
 				"%w: amplifyType=%d 必须在 0..%d", itemcfgErrAmplifyTypeOutOfRange, amplifyType, itemcfgMaxAmplifyType))
 		}
-		if amplifyType > 0 && !result.CanAmplify {
+		if amplifyType > 0 && !result.CanAmplify && !options.ForceAmplify {
 			return itemcfgApplied{}, itemcfgReject("amplify_unsupported", fmt.Errorf(
-				"%w（需要 %d 级及以上、稀有度 %d 及以上的可强化装备；本件 %d 级 / 稀有度 %d）",
+				"%w（需要 %d 级及以上、稀有度 %d 及以上的可强化装备；本件 %d 级 / 稀有度 %d；"+
+					"要强制把普通强化装备改成增幅装备，请带上 forceAmplify）",
 				itemcfgErrAmplifyUnsupported, s.itemcfgAmplifyEquipLevelConst(), itemcfgMinAmplifyRarity,
 				entry.MinLevel, entry.Rarity))
 		}
@@ -868,13 +901,31 @@ func (s *Server) itemcfgApplyOptionsWithSeed(target itemcfgTarget, entry itemEnt
 			}
 			resolved, valueErr := table.initialValue(entry.Rarity, amplifyType)
 			if valueErr != nil {
-				return itemcfgApplied{}, itemcfgReject("amplify_value_unresolved",
-					fmt.Errorf("%w: %s", itemcfgErrAmplifyValueUnresolvable, valueErr.Error()))
+				// 强制模式下允许没有 PVF 初值（例如低稀有度/低等级装备），从 1 起算。
+				if !options.ForceAmplify {
+					return itemcfgApplied{}, itemcfgReject("amplify_value_unresolved",
+						fmt.Errorf("%w: %s", itemcfgErrAmplifyValueUnresolvable, valueErr.Error()))
+				}
+				resolved = 1
 			}
 			value = int(resolved)
 			// ITEMCFG-D2：类型没变时沿用已经存在的红字数值（不把玩家洗好的数值抹回初值）。
 			if amplifyType == result.AmplifyType && result.AmplifyValue > 0 {
 				value = result.AmplifyValue
+			}
+			// GM 强制增幅：数值默认跟着强化等级走（初值 × (强化等级+1)），
+			// 也可以用 amplifyValue 显式指定一个数字覆盖。
+			if options.ForceAmplify && options.AmplifyValue == nil && result.UpgradeLevel > 0 {
+				value = int(resolved) * (result.UpgradeLevel + 1)
+			}
+			if options.AmplifyValue != nil {
+				value = *options.AmplifyValue
+			}
+			if value < 1 {
+				value = 1
+			}
+			if value > 65535 {
+				value = 65535
 			}
 		}
 		// 逐字移植游戏自己的写入器（inventory/owner_amplify.go:288-309 setAmplifyState）。
@@ -1710,4 +1761,61 @@ func itemcfgReasonFromError(err error) string {
 	default:
 		return "rejected"
 	}
+}
+
+
+// itemcfgApplySeal 把魔法封印词条写进 stack.Extra。
+//
+// 复用 magic_seal.go 的 magicSealGrades / msUpperBound / msOptionGraded，
+// 算法与独立页 /magic-seal-operations 完全一致，不另写一套。
+//
+// 「解封 / 未解封均可改」：这里不要求 random_option_count 已存在，首次写入即创建。
+// itemcfgApplySeal 走与独立页**同一条**写入链：PVF 解析（档位/候选/取值）→
+// setRandomOptionStored 写 0x77 行的 0x47–0x56 → extra 镜像。
+//
+// 第一版只写 extra 不写 raw_entry，游戏服读 raw 时看不到任何变化，
+// 这是"面板保存了但游戏里没变"的根因，已统一到 Build 链路上。
+func (s *Server) itemcfgApplySeal(stack *dnfrepo.ItemStack, entry itemEntry, req *itemcfgSealRequest) (struct {
+	Count   int
+	Entries []string
+}, error) {
+	out := struct {
+		Count   int
+		Entries []string
+	}{}
+	if req.Count < 1 || req.Count > randomOptionMaximumCount || len(req.Options) < req.Count {
+		return out, itemcfgReject("seal_count_invalid",
+			errors.New("魔法封印词条数量或参数无效（1–3 条）"))
+	}
+	// 没有实例行就无处可写：让玩家登录一次把行落下来，或走独立页（那边同样拒绝）。
+	if len(stack.RawEntry) != itemcfgItemListEntrySize {
+		return out, itemcfgReject("seal_raw_unsupported",
+			fmt.Errorf("该装备还没有实例行（raw_entry 长度 %d，应为 %d），请让角色登录一次后再改",
+				len(stack.RawEntry), itemcfgItemListEntrySize))
+	}
+	entries := make([]v1RandomOptionRequestEntry, 0, req.Count)
+	for index := 0; index < req.Count; index++ {
+		opt := req.Options[index]
+		if opt.Type <= 0 {
+			return out, itemcfgReject("seal_type_missing",
+				fmt.Errorf("第 %d 条没有选择属性", index+1))
+		}
+		value := opt.Value
+		entries = append(entries, v1RandomOptionRequestEntry{
+			Type:  opt.Type,
+			Grade: msSealGradeNumber(opt.Grade),
+			Value: &value,
+		})
+	}
+	stored, err := s.randomOptionBuild(entry, "apply", entries, "", false)
+	if err != nil {
+		return out, itemcfgReject("seal_build_failed", err)
+	}
+	setRandomOptionStored(stack, stored)
+	out.Count = len(stored)
+	for _, option := range stored {
+		out.Entries = append(out.Entries, fmt.Sprintf("%s %d/%d",
+			msOptionNames[int(option.Type)], randomOptionDecodeValue(option.Value1), randomOptionDecodeValue(option.Value2)))
+	}
+	return out, nil
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -225,7 +226,7 @@ func runGateway(ctx context.Context, c config) error {
 	if c.Hub != nil {
 		hub, err = launcherhub.New(*c.Hub)
 		if err != nil {
-			return errors.New("launcher Hub configuration invalid")
+			return fmt.Errorf("launcher Hub configuration invalid: %w", err)
 		}
 	}
 	var module *management.Module

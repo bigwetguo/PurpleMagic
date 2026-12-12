@@ -1,7 +1,8 @@
 import { activityChanges, demoActivities, type ActivitySnapshot, type ActivityChange } from "./activities.ts";
 export type Section =
   "query" | "inventory" | "mail" | "quests" | "gm" | "benefits" | "activities" | "anti-cheat" | "accounts" | "settings"
-  | "system";
+  | "hot-update" | "system"
+  | "auction-bot" | "magic-seal";
 export type InventoryTab =
   | "bag"
   | "equipped"
@@ -50,13 +51,10 @@ export type Item = {
   level: number;
   enhance: number;
   amplify: number;
-  /** 增幅等级 0-31；amplify>0 时生效 */
-  amplifyLevel: number;
   forge: number;
   bound: boolean;
   version: number;
   remote?: {
-    appliedRequestId?: string;
     container: string;
     revision?: string;
     pvf?: string;
@@ -81,14 +79,11 @@ export type Attachment = {
   id: string;
   name: string;
   count: number;
-  /** 强化等级 0-31 */
   enhance: number;
-  /** 增幅属性：0=强化（无红字），1=体力，2=精神，3=力量，4=智力 */
-  amplify: number;
-  /** 增幅等级 0-31；amplify>0 时生效，与 enhance 相互独立 */
-  amplifyLevel: number;
-  /** 锻造等级 0-8（仅武器） */
-  forge: number;
+  /** 增幅（红字）类型：0 无 / 1 体力 / 2 精神 / 3 力量 / 4 智力。 */
+  amplify?: number;
+  /** 武器锻造等级（0 = 不锻）。仅武器可锻，上限由 grant-options 的 maxForgingLevel 决定。 */
+  forge?: number;
 };
 export type Mail = {
   id: string;
@@ -109,15 +104,19 @@ export type Receipt = {
   at: string;
   details?: Record<string, any>;
 };
+/** 一条福利规则里的道具行；id 为物品编号，count 为每个收件对象发放数量。 */
+export type BenefitItem = { id: string; name?: string; count: number };
+/** 发放对象：全部（现有+新建）、仅现有、仅新建。 */
+export type BenefitAudience = "all" | "existing" | "new";
 export type Benefit = {
   cera?: number;
-  item?: Attachment;
+  items?: BenefitItem[];
   grantScope?: "character" | "account";
+  audience?: BenefitAudience;
   id: string;
   name: string;
   gold: number;
   enabled: boolean;
-  scope: "existing" | "future";
   recipients: string[];
   eligibleIds?: string[];
   revision?: number;
@@ -157,7 +156,7 @@ export type Command =
       kind: "item";
       key: string;
       version: number;
-      patch: Pick<Item, "count" | "enhance" | "amplify" | "amplifyLevel" | "forge" | "bound">;
+      patch: Pick<Item, "count" | "enhance" | "amplify" | "forge" | "bound">;
       expirationDays?: number;
     }
   | { kind: "delete-items"; keys: string[] }
@@ -200,14 +199,13 @@ export type Command =
     }
   | {
       kind: "benefit-create";
-      rewardKind?: "gold" | "cera" | "item";
-      cera?: number;
-      item?: Attachment;
-      grantScope?: "character" | "account";
       name: string;
       gold: number;
+      cera: number;
+      items: BenefitItem[];
+      grantScope?: "character" | "account";
+      audience?: BenefitAudience;
       enabled: boolean;
-      scope: "existing" | "future";
     }
   | { kind: "benefit-toggle"; id: string }
   | { kind: "benefit-delete"; id: string }
@@ -271,19 +269,27 @@ function requireCharacter(s: State, id: string) {
 
 export function benefitReward(command: Extract<Command, { kind: "benefit-create" }>) {
   if (!command.name.trim()) throw new Error("请填写规则名称");
-  const kind = command.rewardKind || "gold";
-  const grantScope = kind === "cera" ? "account" : command.grantScope || "character";
-  const gold = kind === "gold" ? command.gold : 0;
-  const cera = kind === "cera" ? command.cera || 0 : 0;
-  const item = kind === "item" ? command.item : undefined;
-  if (kind === "item") {
-    if (!item || !/^[1-9]\d*$/.test(item.id)) throw new Error("请输入有效的物品 ID");
-    integer(Number(item.id), 1);
+  const items = (command.items || []).map((item) => {
+    const id = String(item.id || "").trim();
+    if (!/^[1-9]\d*$/.test(id)) throw new Error("请输入有效的物品 ID");
+    integer(Number(id), 1);
     integer(item.count, 1);
-  } else integer(kind === "cera" ? cera : gold, 1);
-  const summary = item ? `${item.name || item.id}（${item.id}）× ${item.count.toLocaleString()}` :
-    cera ? `点券 ${cera.toLocaleString()}` : `金币 ${gold.toLocaleString()}`;
-  return { gold, cera, item, grantScope, summary };
+    return { ...item, id };
+  });
+  const gold = command.gold > 0 ? command.gold : 0;
+  const cera = command.cera > 0 ? command.cera : 0;
+  if (gold) integer(gold, 1);
+  if (cera) integer(cera, 1);
+  if (!gold && !cera && items.length === 0) throw new Error("请至少添加一项奖励");
+  if (items.length > 5) throw new Error("一条规则最多 5 种道具");
+  // 点券是账号级货币，含点券的规则只能按账号发放。
+  const grantScope = cera > 0 ? "account" : command.grantScope || "character";
+  const summary = [
+    gold ? `金币 ${gold.toLocaleString()}` : "",
+    cera ? `点券 ${cera.toLocaleString()}` : "",
+    ...items.map((i) => `${i.name || i.id}（${i.id}）× ${i.count.toLocaleString()}`),
+  ].filter(Boolean).join("；");
+  return { gold, cera, items, grantScope, summary, audience: command.audience || "all" };
 }
 
 export function applyCommand(
@@ -475,12 +481,12 @@ export function applyCommand(
         name: command.name,
         gold: reward.gold,
         cera: reward.cera,
-        item: reward.item,
+        items: reward.items,
         grantScope: reward.grantScope,
+        audience: reward.audience,
         scopeLabel: reward.grantScope === "account" ? "每账号一次" : "每角色一次",
         rewardSummary: reward.summary,
         enabled: command.enabled,
-        scope: command.scope,
         recipients: [],
         eligibleIds: s.characters.map((c) => c.id),
       };
@@ -569,7 +575,7 @@ export function applyCommand(
       let pending = s.characters.filter(
         (c) =>
           !b.recipients.includes(c.id) &&
-          (b.scope === "future" || b.eligibleIds?.includes(c.id)),
+          (b.audience !== "existing" || b.eligibleIds?.includes(c.id)),
       );
       if (b.grantScope === "account") {
         const accounts = new Set(b.recipients.map((id) => s.characters.find((c) => c.id === id)?.accountId));
@@ -589,7 +595,7 @@ export function applyCommand(
           b.name,
           b.cera ? `点券 ${b.cera} 已存入账号。` : "福利奖励已送达。",
           b.gold,
-          b.item ? [b.item] : [],
+          (b.items || []).map((i) => ({ id: i.id, name: i.name || i.id, count: i.count, enhance: 0 })),
           `${requestId}-${b.id}`,
         );
         b.recipients.push(...pending.map((c) => c.id));

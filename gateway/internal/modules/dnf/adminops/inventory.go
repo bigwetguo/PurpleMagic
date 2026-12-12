@@ -24,10 +24,26 @@ type InventoryOptions struct {
 	QualityMode       *int    `json:"qualityMode,omitempty"`
 	UpgradeLevel      *int    `json:"upgradeLevel,omitempty"`
 	AmplifyType       *int    `json:"amplifyType,omitempty"`
+	AmplifyValue      *int    `json:"amplifyValue,omitempty"`
+	ForceAmplify      bool    `json:"forceAmplify,omitempty"`
 	ForgingLevel      *int    `json:"forgingLevel,omitempty"`
 	AvatarOptionValue *int    `json:"avatarOptionValue,omitempty"`
 	ExpirationDays    *int    `json:"expirationDays,omitempty"`
 	Count             *string `json:"count,omitempty"`
+	Seal              *InventorySeal `json:"seal,omitempty"`
+}
+
+// InventorySeal 是魔法封印（random option）的写入请求，与 itemcfgSealRequest 同形。
+// 它在 inventory-operations 里与强化/锻造同一次事务提交。
+type InventorySeal struct {
+	Count   int                   `json:"count"`
+	Options []InventorySealOption `json:"options"`
+}
+
+type InventorySealOption struct {
+	Type  int    `json:"type"`
+	Grade string `json:"grade"`
+	Value int    `json:"value"`
 }
 type InventorySelection struct {
 	Container       string `json:"container"`

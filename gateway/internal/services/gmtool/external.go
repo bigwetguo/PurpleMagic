@@ -21,7 +21,19 @@ func staticCatalogRoute(path string) bool {
 }
 
 func localGMRoute(path string) bool {
-	return staticCatalogRoute(path) || path == "/api/v1/settings/pvf"
+	return staticCatalogRoute(path) || path == "/api/v1/settings/pvf" || randomOptionRoute(path)
+}
+
+// randomOptionRoute 是魔法封印编辑的本地路由判定：
+// 面板直接读写角色背包行（不转发给 PlayerGateway），所以必须在 external
+// 分发前就把这两条路径拦到本地 catalog mux。
+func randomOptionRoute(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/v1/characters/")
+	if !ok {
+		return false
+	}
+	id, tail, found := strings.Cut(rest, "/")
+	return found && id != "" && tail == "random-option"
 }
 
 // GatewayHandler is mounted only on the private management listener. Browser

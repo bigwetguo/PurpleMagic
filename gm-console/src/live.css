@@ -185,3 +185,71 @@
 .benefit-create .benefit-reward-hint {
   margin: 12px 0 16px;
 }
+
+/* 福利规则：一条规则内的奖励行（金币 / 点券 / 多种道具） */
+.reward-editor {
+  margin: 18px 0 6px;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-input) 40%, transparent);
+}
+.reward-editor-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.reward-editor-head strong { font-size: 13px; font-weight: 500; }
+.reward-editor-head small { font-size: 11px; color: var(--text-3); }
+.reward-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) 118px 32px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid color-mix(in srgb, var(--glass-border) 65%, transparent);
+}
+.reward-row:first-of-type { border-top: 0; }
+.reward-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  color: var(--text-1);
+  background: var(--accent-soft);
+}
+.reward-kind-cera { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.reward-kind-item { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.reward-unit { font-size: 12px; color: var(--text-3); }
+.reward-item { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.reward-item input { width: 132px; min-height: 34px; }
+.reward-item small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reward-count { min-height: 34px; text-align: right; }
+.reward-remove { color: var(--text-3); }
+.reward-remove:hover { color: var(--danger, #ff6b6b); }
+.reward-add { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.reward-add .secondary { min-height: 32px; }
+.benefit-error-hint { margin: 6px 0 12px; font-size: 12px; color: var(--danger, #ff6b6b); }
+
+/* 就地选道具：完整目录铺在当前奖励行下面（调用方给 ItemPicker 传 inline） */
+.reward-pick.is-open { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+/* ---- 魔法封印（背包内嵌）---- */
+.seal-section { margin-top: 10px; padding-top: 12px; border-top: 1px solid rgba(160,120,255,.18); }
+.seal-section h3 { display: flex; align-items: center; gap: 6px; }
+.seal-state { margin-left: 8px; font-size: 11px; padding: 1px 8px; }
+.seal-count { display: flex; gap: 8px; margin: 8px 0 10px; }
+.seal-count button { padding: 5px 14px; font-size: 12px; }
+.seal-row { display: grid; grid-template-columns: 1fr 108px; gap: 8px; margin-bottom: 8px; }
+.seal-row select, .seal-row input { padding: 7px 8px; }
+.seal-mode-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 12px; border-radius: 10px;
+  background: rgba(160,120,255,.10); border: 1px solid rgba(160,120,255,.22);
+  font-size: 13px;
+}
+.seal-mode-banner span { flex: 1; min-width: 200px; }

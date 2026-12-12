@@ -57,8 +57,14 @@ func (c *Client) Call(ctx context.Context, input Request) (Response, error) {
 		return result, fmt.Errorf("game runtime API HTTP %d", resp.StatusCode)
 	}
 	limit := int64(65536)
-	if input.Action == "online_snapshot" {
+	switch input.Action {
+	case "online_snapshot":
 		limit = 512 << 10
+	case "auction_bot_catalog_list":
+		// 品类页含 120 行物品 + 整棵分类统计，会超过历史 64KB 上限。
+		limit = 1 << 20
+	case "auction_bot_status":
+		limit = 256 << 10
 	}
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit {
